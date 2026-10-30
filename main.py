@@ -89,7 +89,8 @@ EFFECT_NAMES = {
     6: "Thermal Vision",
     7: "Particle Orbit",
     8: "Digital Rain Aura",
-    9: "Goku Power Core"
+    9: "Goku Power Core",
+    10: "Peace Sign Vanish"
 }
 
 def choose_camera():
@@ -220,10 +221,17 @@ def draw_lightning(img, pt1, pt2, color, thickness=1, segments=5, displace=12):
 
 class AppState:
     def __init__(self, w, h):
-        self.active_effect = 0  # 0 to 9
+        self.active_effect = 0  # 0 to 10
         self.show_hud = True
         self.w = w
         self.h = h
+        self.bg_frame = None
+        self.vanish_alpha = 1.0
+        self.is_vanished = False
+        self.peace_sign_frames = 0
+        self.peace_sign_latched = False
+        self.capture_background = False
+        self.dissolve_noise = None
         self.glow_mode = 0  # 0: Optimized, 1: Standard, 2: Off
         self.holo_quality = 1  # 0: Fast geometry, 1: Volumetric studio render
         self.fullscreen = False
@@ -317,6 +325,30 @@ class AppState:
     def set_notification(self, text):
         self.notification_text = text
         self.notification_time = time.time() + 2.0
+
+    def set_background_frame(self, frame):
+        self.bg_frame = frame.copy()
+        noise_h = (self.h + 5) // 6
+        noise_w = (self.w + 5) // 6
+        coarse_noise = np.random.random((noise_h, noise_w)).astype(np.float32)
+        self.dissolve_noise = cv2.resize(
+            coarse_noise, (self.w, self.h), interpolation=cv2.INTER_NEAREST
+        )
+
+def vanish_button_bounds(state):
+    return (10, state.h - 62, 110, state.h - 32)
+
+def select_effect(state, effect_index):
+    if effect_index not in EFFECT_NAMES:
+        raise ValueError(f"Unknown effect index: {effect_index}")
+
+    state.active_effect = effect_index
+    if effect_index != 10:
+        state.is_vanished = False
+        state.vanish_alpha = 1.0
+        state.peace_sign_frames = 0
+        state.peace_sign_latched = False
+    state.set_notification(f"Effect {effect_index}: {EFFECT_NAMES[effect_index]}")
 
 def track_hands(landmarks, prev_wrists, w, h):
     current_wrists = {}
@@ -456,6 +488,76 @@ def is_open_palm(hand):
             return False
     return True
 
+def detect_peace_sign(landmarks):
+    """Return True for an extended index/middle V with ring and pinky curled."""
+    if not landmarks or len(landmarks) < 21:
+        return False
+
+    def distance(first, second):
+        return math.hypot(
+            landmarks[first].x - landmarks[second].x,
+            landmarks[first].y - landmarks[second].y,
+        )
+
+    palm_length = distance(0, 9)
+    if palm_length < 1e-4:
+        return False
+
+    index_extended = distance(0, 8) > distance(0, 6) * 1.12
+    middle_extended = distance(0, 12) > distance(0, 10) * 1.12
+    fingers_separated = distance(8, 12) > palm_length * 0.18
+    ring_folded = distance(13, 16) < distance(13, 14) * 1.1
+    pinky_folded = distance(17, 20) < distance(17, 18) * 1.1
+
+    return (
+        index_extended
+        and middle_extended
+        and fingers_separated
+        and ring_folded
+        and pinky_folded
+    )
+
+def update_vanish_state(state, hands, delta_seconds):
+    """Debounce the peace-sign toggle and advance the dissolve transition."""
+    peace_sign_detected = any(detect_peace_sign(hand) for hand in hands)
+    if peace_sign_detected:
+        state.peace_sign_frames += 1
+        if state.peace_sign_frames >= 8 and not state.peace_sign_latched:
+            state.is_vanished = not state.is_vanished
+            state.peace_sign_latched = True
+            state.set_notification(
+                "Vanish " + ("Enabled" if state.is_vanished else "Disabled")
+            )
+    else:
+        state.peace_sign_frames = 0
+        state.peace_sign_latched = False
+
+    target_alpha = 0.0 if state.is_vanished else 1.0
+    transition_step = max(0.0, delta_seconds) / 1.5
+    if state.vanish_alpha < target_alpha:
+        state.vanish_alpha = min(target_alpha, state.vanish_alpha + transition_step)
+    elif state.vanish_alpha > target_alpha:
+        state.vanish_alpha = max(target_alpha, state.vanish_alpha - transition_step)
+
+def apply_vanish_effect(camera_frame, state):
+    """Composite the live subject over a clean background with a pixel dissolve."""
+    if state.bg_frame is None or state.dissolve_noise is None:
+        return camera_frame
+    if not state.is_vanished and state.vanish_alpha >= 1.0:
+        return camera_frame
+
+    difference = cv2.absdiff(camera_frame, state.bg_frame)
+    difference_gray = cv2.cvtColor(difference, cv2.COLOR_BGR2GRAY)
+    foreground = cv2.threshold(difference_gray, 24, 255, cv2.THRESH_BINARY)[1]
+    kernel = np.ones((5, 5), dtype=np.uint8)
+    foreground = cv2.morphologyEx(foreground, cv2.MORPH_CLOSE, kernel)
+    foreground = cv2.dilate(foreground, np.ones((3, 3), dtype=np.uint8), iterations=1)
+
+    visible_pixels = (foreground != 0) & (state.dissolve_noise <= state.vanish_alpha)
+    composite = state.bg_frame.copy()
+    composite[visible_pixels] = camera_frame[visible_pixels]
+    return composite
+
 # Sound Synthesizer Functions (native, background-threaded)
 def play_beep_async(freq, duration):
     def play():
@@ -508,8 +610,12 @@ def play_kamehameha_charge():
 def mouse_callback(event, x, y, flags, param):
     state = param
     if event == cv2.EVENT_LBUTTONDOWN:
+        vanish_x1, vanish_y1, vanish_x2, vanish_y2 = vanish_button_bounds(state)
+        if vanish_x1 <= x <= vanish_x2 and vanish_y1 <= y <= vanish_y2:
+            select_effect(state, 10)
+            play_ui_click()
         # Camera / Photo Button: [w - 110, 15] to [w - 65, 45]
-        if state.w - 110 <= x <= state.w - 65 and 15 <= y <= 45:
+        elif state.w - 110 <= x <= state.w - 65 and 15 <= y <= 45:
             state.trigger_capture = True
         # Recording / Video Button: [w - 55, 15] to [w - 10, 45]
         elif state.w - 55 <= x <= state.w - 10 and 15 <= y <= 45:
@@ -579,6 +685,7 @@ def main():
     
     h, w, _ = image.shape
     state = AppState(w, h)
+    state.set_background_frame(cv2.flip(image, 1))
 
     # Create folder for saving captures if it doesn't exist
     if not os.path.exists('captures'):
@@ -600,9 +707,12 @@ def main():
 
     with vision.HandLandmarker.create_from_options(options) as landmarker:
         print("Starting camera... Controls:")
-        print("  0-9   : Switch visual effects")
+        print("  0-9   : Select visual effects 0 through 9")
+        print("  X     : Select Effect 10 (Peace Sign Vanish)")
         print("  R     : Toggle resolution (720p / 360p)")
         print("  B     : Toggle Glow Mode (Optimized / Standard / Off)")
+        print("  K     : Capture clean background (step out of frame first)")
+        print("  Peace : Hold a Peace Sign for 8 frames to toggle Anime Vanish")
         print("  H     : Toggle Hologram Quality (Fast / Studio)")
         print("  D     : Toggle Diagnostic HUD")
         print("  F     : Toggle Fullscreen Window")
@@ -620,6 +730,7 @@ def main():
         fps_prev_time = time.time()
         fps_frame_count = 0
         current_fps = 0.0
+        previous_frame_time = time.perf_counter()
         
         while cap.isOpened():
             success, image = cap.read()
@@ -628,11 +739,21 @@ def main():
                 break
 
             image = cv2.flip(image, 1)
+            frame_time = time.perf_counter()
+            delta_seconds = frame_time - previous_frame_time
+            previous_frame_time = frame_time
             frame_h, frame_w, _ = image.shape
             
             # Re-initialize state sizes dynamically if camera resolution changes
             if frame_w != state.w or frame_h != state.h:
+                resized_background = None
+                if state.bg_frame is not None:
+                    resized_background = cv2.resize(
+                        state.bg_frame, (frame_w, frame_h), interpolation=cv2.INTER_LINEAR
+                    )
                 state.init_ripple_maps(frame_w, frame_h)
+                if resized_background is not None:
+                    state.set_background_frame(resized_background)
                 canvas = np.zeros((frame_h, frame_w, 3), dtype=np.uint8)
                 state.ghost_buffer.clear()
                 state.particles.clear()
@@ -646,6 +767,11 @@ def main():
                         state.video_writer = None
                     state.set_notification("Record Stopped (Resolution Changed)")
                     play_rec_stop()
+
+            if state.capture_background:
+                state.set_background_frame(image)
+                state.capture_background = False
+                state.set_notification("Clean background captured")
             
             canvas.fill(0)
             background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
@@ -694,6 +820,13 @@ def main():
                 color = get_dynamic_color(hands_distance, max_distance=state.w * 0.7)
             elif num_detected == 1:
                 color = get_dynamic_color(200, max_distance=state.w)
+
+            if state.active_effect == 10:
+                update_vanish_state(
+                    state, results.hand_landmarks or [], delta_seconds
+                )
+                image = apply_vanish_effect(image, state)
+                background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
                 
             effect_render_start = time.perf_counter()
             
@@ -1012,6 +1145,8 @@ def main():
                 
                 if state.goku_sound_cooldown > 0:
                     state.goku_sound_cooldown -= 1
+            elif state.active_effect == 10:
+                pass
 
             # --- OPTIONAL LANDMARK DEBUG OVERLAY ---
             # Hologram mode deliberately leaves the real hand clean.  Gesture
@@ -1305,6 +1440,7 @@ def main():
                         'spin_toggle': (bx + 400, by, bx + 450, by + 30),
                         'photo': (state.w - 110, 15, state.w - 65, 45),
                         'record': (state.w - 55, 15, state.w - 10, 45),
+                        'vanish_effect': vanish_button_bounds(state),
                     }
                     for b_name, (x1, y1, x2, y2) in touch_map.items():
                         if x1 <= fx <= x2 and y1 <= fy <= y2:
@@ -1331,6 +1467,8 @@ def main():
                                     state.trigger_capture = True
                                 elif b_name == 'record':
                                     state.trigger_record = True
+                                elif b_name == 'vanish_effect':
+                                    select_effect(state, 10)
                                 play_ui_click()
                         else:
                             state.touch_dwell[b_name] = max(0, state.touch_dwell.get(b_name, 0) - 1)
@@ -1341,7 +1479,8 @@ def main():
                 cv2.rectangle(final_image, (10, 10), (320, 160), (80, 80, 95), 1, cv2.LINE_AA)
                 
                 effect_name = EFFECT_NAMES.get(state.active_effect, "None")
-                cv2.putText(final_image, f"Mode: {effect_name}", (20, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (99, 102, 241), 1, cv2.LINE_AA)
+                cv2.putText(final_image, f"Effect: {state.active_effect} - {effect_name}", (20, 32),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.38, (99, 102, 241), 1, cv2.LINE_AA)
                 
                 cv2.putText(final_image, f"FPS: {current_fps:.1f} Hz", (20, 52), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 240), 1, cv2.LINE_AA)
                 cv2.putText(final_image, f"Inference: {inference_time:.1f} ms", (20, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 210), 1, cv2.LINE_AA)
@@ -1355,8 +1494,19 @@ def main():
                 
                 # Bottom info instruction text bar
                 draw_semi_transparent_rect(final_image, (0, final_image.shape[0] - 25), (final_image.shape[1], final_image.shape[0]), (10, 10, 12), 0.85)
-                cv2.putText(final_image, "Controls: [0-9] Effects | [M] Hologram | [N] Next Object | [H] Holo Quality | [R] Res | [B] Glow | [Q] Exit", 
+                cv2.putText(final_image, "Controls: [0-9] Effects [X] Effect 10 | [M] Hologram | [N] Object | [H] Quality | [R] Res | [B] Glow | [Q] Exit",
                             (12, final_image.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 200, 210), 1, cv2.LINE_AA)
+
+            vanish_x1, vanish_y1, vanish_x2, vanish_y2 = vanish_button_bounds(state)
+            vanish_color = (65, 45, 115) if state.active_effect == 10 else (38, 38, 50)
+            vanish_border = (190, 130, 255) if state.active_effect == 10 else (120, 120, 145)
+            draw_semi_transparent_rect(
+                final_image, (vanish_x1, vanish_y1), (vanish_x2, vanish_y2), vanish_color, 0.82
+            )
+            cv2.rectangle(final_image, (vanish_x1, vanish_y1), (vanish_x2, vanish_y2),
+                          vanish_border, 1, cv2.LINE_AA)
+            cv2.putText(final_image, "[ FX 10 ]", (vanish_x1 + 16, vanish_y1 + 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 220, 255), 1, cv2.LINE_AA)
 
             # --- POPUP NOTIFICATIONS SYSTEM ---
             if time.time() < state.notification_time:
@@ -1420,10 +1570,15 @@ def main():
             key = cv2.waitKey(5) & 0xFF
             if key == ord('q'):
                 break
+            elif key in (ord('x'), ord('X')):
+                select_effect(state, 10)
             elif key == ord('d'):
                 state.show_hud = not state.show_hud
             elif key == ord('b'):
                 state.glow_mode = (state.glow_mode + 1) % 3
+            elif key in (ord('k'), ord('K')):
+                state.capture_background = True
+                state.set_notification("Step out of frame to capture a clean background")
             elif key == ord('h'):
                 state.holo_quality = 1 - state.holo_quality
                 state.set_notification(f"Hologram Quality: {'Studio' if state.holo_quality else 'Fast'}")
@@ -1454,6 +1609,10 @@ def main():
                 state.w = new_w
                 state.h = new_h
                 state.init_ripple_maps(new_w, new_h)
+                if state.bg_frame is not None:
+                    state.set_background_frame(
+                        cv2.resize(state.bg_frame, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+                    )
                 canvas = np.zeros((new_h, new_w, 3), dtype=np.uint8)
                 state.ghost_buffer.clear()
                 state.particles.clear()
@@ -1508,7 +1667,7 @@ def main():
             elif key == ord('-'):
                 state.cube['scale'] = max(0.3, state.cube.get('scale', 1.0) / 1.12)
             elif ord('0') <= key <= ord('9'):
-                state.active_effect = key - ord('0')
+                select_effect(state, key - ord('0'))
 
             fps_frame_count += 1
             elapsed = time.time() - fps_prev_time
