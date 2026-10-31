@@ -230,7 +230,11 @@ class AppState:
         self.is_vanished = False
         self.peace_sign_frames = 0
         self.peace_sign_latched = False
-        self.capture_background = False
+        self.vanish_target_alpha = 1.0
+        self.capturing_bg = False
+        self.bg_capture_started_at = 0.0
+        self.bg_capture_last_tick = 0
+        self.bg_capture_ready_until = 0.0
         self.dissolve_noise = None
         self.glow_mode = 0  # 0: Optimized, 1: Standard, 2: Off
         self.holo_quality = 1  # 0: Fast geometry, 1: Volumetric studio render
@@ -338,6 +342,9 @@ class AppState:
 def vanish_button_bounds(state):
     return (10, state.h - 62, 110, state.h - 32)
 
+def background_capture_button_bounds(state):
+    return (120, state.h - 62, 220, state.h - 32)
+
 def select_effect(state, effect_index):
     if effect_index not in EFFECT_NAMES:
         raise ValueError(f"Unknown effect index: {effect_index}")
@@ -346,9 +353,64 @@ def select_effect(state, effect_index):
     if effect_index != 10:
         state.is_vanished = False
         state.vanish_alpha = 1.0
+        state.vanish_target_alpha = 1.0
         state.peace_sign_frames = 0
         state.peace_sign_latched = False
     state.set_notification(f"Effect {effect_index}: {EFFECT_NAMES[effect_index]}")
+
+def start_background_capture(state):
+    if state.capturing_bg:
+        return
+    state.capturing_bg = True
+    state.bg_capture_started_at = time.perf_counter()
+    state.bg_capture_last_tick = 3
+    state.bg_capture_ready_until = 0.0
+    state.set_notification("Step out of frame - capturing clean background in 3 seconds")
+    play_beep_async(850, 90)
+
+def update_background_capture(state, frame, now=None):
+    if not state.capturing_bg:
+        return
+
+    now = time.perf_counter() if now is None else now
+    elapsed = max(0.0, now - state.bg_capture_started_at)
+    if elapsed >= 3.0:
+        state.set_background_frame(frame)
+        state.capturing_bg = False
+        state.bg_capture_last_tick = 0
+        state.bg_capture_ready_until = now + 0.8
+        state.set_notification("Clean background captured")
+        play_beep_async(1200, 150)
+        return
+
+    countdown = 3 - int(elapsed)
+    if countdown < state.bg_capture_last_tick:
+        state.bg_capture_last_tick = countdown
+        play_beep_async(850, 90)
+
+def draw_background_capture_overlay(image, state, now=None):
+    now = time.perf_counter() if now is None else now
+    if state.capturing_bg:
+        elapsed = max(0.0, now - state.bg_capture_started_at)
+        countdown = max(1, 3 - int(elapsed))
+        message = f"[ CAPTURING BACKGROUND IN {countdown}... ]"
+    elif now < state.bg_capture_ready_until:
+        message = "[ READY! ]"
+    else:
+        return
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = 0.8
+    thickness = 2
+    (text_w, text_h), baseline = cv2.getTextSize(message, font, scale, thickness)
+    x = max(10, (image.shape[1] - text_w) // 2)
+    y = max(text_h + 20, image.shape[0] // 2)
+    cv2.rectangle(image, (x - 14, y - text_h - 12),
+                  (x + text_w + 14, y + baseline + 10), (18, 18, 25), -1)
+    cv2.rectangle(image, (x - 14, y - text_h - 12),
+                  (x + text_w + 14, y + baseline + 10), (180, 130, 255), 2)
+    cv2.putText(image, message, (x, y), font, scale, (235, 220, 255),
+                thickness, cv2.LINE_AA)
 
 def track_hands(landmarks, prev_wrists, w, h):
     current_wrists = {}
@@ -523,21 +585,23 @@ def update_vanish_state(state, hands, delta_seconds):
     if peace_sign_detected:
         state.peace_sign_frames += 1
         if state.peace_sign_frames >= 8 and not state.peace_sign_latched:
-            state.is_vanished = not state.is_vanished
             state.peace_sign_latched = True
+            state.vanish_target_alpha = 1.0 - state.vanish_target_alpha
             state.set_notification(
-                "Vanish " + ("Enabled" if state.is_vanished else "Disabled")
+                "Fading " + ("in" if state.vanish_target_alpha == 1.0 else "out")
             )
     else:
         state.peace_sign_frames = 0
         state.peace_sign_latched = False
 
-    target_alpha = 0.0 if state.is_vanished else 1.0
+    target_alpha = state.vanish_target_alpha
     transition_step = max(0.0, delta_seconds) / 1.5
     if state.vanish_alpha < target_alpha:
         state.vanish_alpha = min(target_alpha, state.vanish_alpha + transition_step)
     elif state.vanish_alpha > target_alpha:
         state.vanish_alpha = max(target_alpha, state.vanish_alpha - transition_step)
+    if state.vanish_alpha == target_alpha:
+        state.is_vanished = target_alpha == 0.0
 
 def apply_vanish_effect(camera_frame, state):
     """Composite the live subject over a clean background with a pixel dissolve."""
@@ -610,6 +674,12 @@ def play_kamehameha_charge():
 def mouse_callback(event, x, y, flags, param):
     state = param
     if event == cv2.EVENT_LBUTTONDOWN:
+        bg_x1, bg_y1, bg_x2, bg_y2 = background_capture_button_bounds(state)
+        if bg_x1 <= x <= bg_x2 and bg_y1 <= y <= bg_y2:
+            start_background_capture(state)
+            play_ui_click()
+            return
+
         vanish_x1, vanish_y1, vanish_x2, vanish_y2 = vanish_button_bounds(state)
         if vanish_x1 <= x <= vanish_x2 and vanish_y1 <= y <= vanish_y2:
             select_effect(state, 10)
@@ -710,8 +780,8 @@ def main():
         print("  0-9   : Select visual effects 0 through 9")
         print("  X     : Select Effect 10 (Peace Sign Vanish)")
         print("  R     : Toggle resolution (720p / 360p)")
-        print("  B     : Toggle Glow Mode (Optimized / Standard / Off)")
-        print("  K     : Capture clean background (step out of frame first)")
+        print("  B     : Capture clean background (step out of frame for 3 seconds)")
+        print("  G     : Toggle Glow Mode (Optimized / Standard / Off)")
         print("  Peace : Hold a Peace Sign for 8 frames to toggle Anime Vanish")
         print("  H     : Toggle Hologram Quality (Fast / Studio)")
         print("  D     : Toggle Diagnostic HUD")
@@ -768,10 +838,7 @@ def main():
                     state.set_notification("Record Stopped (Resolution Changed)")
                     play_rec_stop()
 
-            if state.capture_background:
-                state.set_background_frame(image)
-                state.capture_background = False
-                state.set_notification("Clean background captured")
+            update_background_capture(state, image)
             
             canvas.fill(0)
             background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
@@ -1441,6 +1508,7 @@ def main():
                         'photo': (state.w - 110, 15, state.w - 65, 45),
                         'record': (state.w - 55, 15, state.w - 10, 45),
                         'vanish_effect': vanish_button_bounds(state),
+                        'background_capture': background_capture_button_bounds(state),
                     }
                     for b_name, (x1, y1, x2, y2) in touch_map.items():
                         if x1 <= fx <= x2 and y1 <= fy <= y2:
@@ -1469,6 +1537,8 @@ def main():
                                     state.trigger_record = True
                                 elif b_name == 'vanish_effect':
                                     select_effect(state, 10)
+                                elif b_name == 'background_capture':
+                                    start_background_capture(state)
                                 play_ui_click()
                         else:
                             state.touch_dwell[b_name] = max(0, state.touch_dwell.get(b_name, 0) - 1)
@@ -1494,7 +1564,7 @@ def main():
                 
                 # Bottom info instruction text bar
                 draw_semi_transparent_rect(final_image, (0, final_image.shape[0] - 25), (final_image.shape[1], final_image.shape[0]), (10, 10, 12), 0.85)
-                cv2.putText(final_image, "Controls: [0-9] Effects [X] Effect 10 | [M] Hologram | [N] Object | [H] Quality | [R] Res | [B] Glow | [Q] Exit",
+                cv2.putText(final_image, "Controls: [0-9] Effects [X] Effect 10 | [B] Background | [G] Glow | [M] Hologram | [Q] Exit",
                             (12, final_image.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 200, 210), 1, cv2.LINE_AA)
 
             vanish_x1, vanish_y1, vanish_x2, vanish_y2 = vanish_button_bounds(state)
@@ -1508,11 +1578,24 @@ def main():
             cv2.putText(final_image, "[ FX 10 ]", (vanish_x1 + 16, vanish_y1 + 20),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.42, (235, 220, 255), 1, cv2.LINE_AA)
 
+            bg_x1, bg_y1, bg_x2, bg_y2 = background_capture_button_bounds(state)
+            bg_button_color = (45, 70, 95) if state.capturing_bg else (38, 38, 50)
+            bg_button_border = (120, 200, 255) if state.capturing_bg else (120, 120, 145)
+            draw_semi_transparent_rect(
+                final_image, (bg_x1, bg_y1), (bg_x2, bg_y2), bg_button_color, 0.82
+            )
+            cv2.rectangle(final_image, (bg_x1, bg_y1), (bg_x2, bg_y2),
+                          bg_button_border, 1, cv2.LINE_AA)
+            cv2.putText(final_image, "[ BG ]", (bg_x1 + 28, bg_y1 + 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 240, 255), 1, cv2.LINE_AA)
+
             # --- POPUP NOTIFICATIONS SYSTEM ---
             if time.time() < state.notification_time:
                 cv2.putText(final_image, state.notification_text, 
                             (state.w // 2 - 140, 75), 
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (50, 255, 120), 2, cv2.LINE_AA)
+
+            draw_background_capture_overlay(final_image, state)
 
             # --- VIDEO WRITER FRAME CAPTURE ---
             if state.is_recording and state.video_writer:
@@ -1574,11 +1657,12 @@ def main():
                 select_effect(state, 10)
             elif key == ord('d'):
                 state.show_hud = not state.show_hud
-            elif key == ord('b'):
+            elif key == ord('g'):
                 state.glow_mode = (state.glow_mode + 1) % 3
+            elif key in (ord('b'), ord('B')):
+                start_background_capture(state)
             elif key in (ord('k'), ord('K')):
-                state.capture_background = True
-                state.set_notification("Step out of frame to capture a clean background")
+                start_background_capture(state)
             elif key == ord('h'):
                 state.holo_quality = 1 - state.holo_quality
                 state.set_notification(f"Hologram Quality: {'Studio' if state.holo_quality else 'Fast'}")
