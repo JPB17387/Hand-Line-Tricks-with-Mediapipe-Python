@@ -4,6 +4,12 @@
 
 `AppState.hide_hand_lines` controls only visual overlays, not MediaPipe tracking: clean mode suppresses both the debug skeleton and motion ghost bones while pinch, drag, rotation, and zoom continue to use the landmarks. `AppState.holo_quality` selects `0` Fast or `1` Studio rendering. Fast mode skips masked volume lighting and the projector grid to reduce CPU work at larger resolutions.
 
+### Peace Sign Vanish and Background Capture
+
+Effect 10 updates its Peace Sign debounce and alpha transition from the hand landmarks produced by the normal per-frame MediaPipe inference, including when the subject is fully vanished. A Peace Sign held for 8 frames targets alpha 0 (fade out); the next held Peace Sign targets alpha 1 (fade in). The 1.5-second transition updates `is_vanished` only after the target alpha is reached.
+
+Press **`B`** or click/tap the on-screen **[ BG ]** button to start the clean-background capture countdown. The UI displays 3, 2, and 1 with audio beeps, then captures the current camera frame and briefly displays READY. Step out of the frame before capture. **`G`** cycles the existing glow modes.
+
 When developing, customizing, or extending the **Hand Tricks** project, review the following architecture notes:
 
 ### 1. Codebase Structure & Modules

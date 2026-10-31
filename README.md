@@ -27,6 +27,9 @@ The application supports multiple interactive, eye-catching hand effects that yo
 - **7️⃣ Particle Orbit:** Concentric rings of glowing sparks that orbit around each hand center like gravitational fields.
 - **8️⃣ Digital Rain Aura:** Streams green binary and matrix code floating upwards from your hand joints.
 - **9️⃣ Goku Power Core:** A flaming gold Super Saiyan aura rises from hand joints, forming a pulsing cyan Kamehameha energy ball when hands get close, backed by a synth charging sound.
+- **🔟 Peace Sign Anime Vanish:** Hold a ✌️ Peace Sign for 8 frames to dissolve in or out over a captured clean background with a pixelated particle texture. Hand tracking stays active while vanished.
+
+For the cleanest result, press **`B`** (or the **[ BG ]** button), step out of camera view during the 3-second countdown, and let the empty room be captured. The app also uses its startup frame as an initial background. In Effect 10, hold a Peace Sign ✌️ to fade out; show it again after vanishing to fade back in.
 
 *For full details on the visual effects, see [FEATURES.md](readme/FEATURES.md).*
 
@@ -113,12 +116,14 @@ While the hologram and interface can be operated 100% keyboard-free, convenient 
 | Command Key | Action | Details |
 | :--- | :--- | :--- |
 | **`0` - `9`** | Switch Effect | Select visual effect 0 through 9. |
+| **`X`** | Select Effect 10 | Activates Peace Sign Vanish; the on-screen **[ FX 10 ]** button can also be clicked or tapped. |
 | **`M`** | Toggle 3D Hologram | Summons/dismisses the 3D hologram overlay. |
 | **`N`** | Next Hologram Object | Cycles through the 16 3D models (`Shift+N` goes backwards). |
 | **`O`** | Toggle Hand Outline | Hides/shows the hand skeleton lines for a cleaner silhouette. |
 | **`D`** | Toggle Diagnostic HUD | Toggles the overlay showing FPS, model inference latency, and blur time. |
 | **`R`** | Toggle Resolution | Switches between **360p** (fast performance) and **720p** (high quality). |
-| **`B`** | Cycle Glow Mode | Cycles through **Optimized Glow**, **Standard Glow**, and **Glow Off**. |
+| **`B`** | Capture Clean Background | Starts a 3-second visual/audio countdown, then captures the current frame; step out of view before it finishes. |
+| **`G`** | Cycle Glow Mode | Cycles through **Optimized Glow**, **Standard Glow**, and **Glow Off**. |
 | **`H`** | Hologram Quality | Toggles **Studio** and **Fast** hologram rendering. |
 | **`F`** | Toggle Fullscreen | Maximizes window to borderless fullscreen or standard windowed mode. |
 | **`C`** | Take Screenshot | Saves the current screen frame to the `captures/` directory. |

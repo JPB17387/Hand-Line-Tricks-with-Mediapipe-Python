@@ -64,9 +64,9 @@ Press **`H`** to switch hologram quality: **Studio** adds a translucent volume, 
 
 ---
 
-## 🎨 Interactive Visual Effects (0–9)
+## 🎨 Interactive Visual Effects (0–10)
 
-Switch between real-time effects by pressing `0` through `9`:
+Switch between effects 0 through 9 by pressing their number keys. Select Effect 10 with `X` or the on-screen **[ FX 10 ]** button (click it or touch it with your index fingertip):
 
 ### 0️⃣ Standard Glow (Classic Mode)
 - **Description:** Draws skeletal bones and circular joint nodes within each hand independently. The bones glow with a dynamic color that transitions smoothly from green to blue and red depending on hand distance.
@@ -108,6 +108,10 @@ Switch between real-time effects by pressing `0` through `9`:
 - **Description:** A flaming gold Super Saiyan aura rises from all 21 hand joints. When both hands are brought close together, a massive glowing cyan Kamehameha energy ball forms between your palms with electric arcing and sound synthesis.
 - **Best use case:** High-energy cosplay presentations.
 
+### 🔟 Peace Sign Anime Vanish
+- **Description:** Hold a ✌️ Peace Sign for at least 8 frames to fade out over the clean background using a pixelated particle texture. Hold the sign again after vanishing to fade back in. MediaPipe tracking remains active while invisible.
+- **Setup:** Press **`B`** or click/tap the **[ BG ]** button. Step out of view during the 3-second visual and audio countdown; the current frame is captured when the countdown finishes. The initial startup frame is used until a clean background is captured.
+
 ---
 
 ## 📷 Photo Capture & Video Recording Systems
@@ -122,12 +126,14 @@ Switch between real-time effects by pressing `0` through `9`:
 | Key | Action | Description |
 | :--- | :--- | :--- |
 | **`0` - `9`** | Switch Effect | Select visual effect 0 through 9. |
+| **`X`** | Select Effect 10 | Activates Peace Sign Vanish; alternatively click or touch the **[ FX 10 ]** on-screen button. |
+| **`B`** | Capture Clean Background | Starts the 3-second countdown; step out of view before capture. |
+| **`G`** | Cycle Glow Mode | Cycles Optimized Glow, Standard Glow, and Glow Off. |
 | **`M`** | Toggle 3D Hologram | Summons/dismisses the 3D hologram overlay. |
 | **`N`** | Next Hologram Object | Cycles through the 16 3D models (`Shift+N` goes backwards). |
 | **`O`** | Toggle Hand Outline | Hides/shows the hand skeleton lines. |
 | **`D`** | Toggle HUD | Shows or hides the diagnostic dashboard (FPS, latency, glow mode). |
 | **`R`** | Toggle Resolution | Switches between **640x360** (Performance) and **1280x720** (Quality). |
-| **`B`** | Cycle Glow Mode | Cycles through **Optimized Glow**, **Standard Glow**, and **Glow Off**. |
 | **`H`** | Hologram Quality | Toggles **Studio** volume shading and **Fast** wireframe rendering. |
 | **`F`** | Toggle Fullscreen | Maximizes window to borderless fullscreen. |
 | **`C`** | Screenshot | Captures and saves frame to `captures/`. |
