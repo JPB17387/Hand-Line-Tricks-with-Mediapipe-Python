@@ -39,9 +39,12 @@ import threading
 import random
 import os
 
-try:
-    import winsound
-except ModuleNotFoundError:
+if sys.platform == "win32":
+    try:
+        import winsound
+    except ModuleNotFoundError:
+        winsound = None
+else:
     winsound = None
 
 # Optional WebSocket broadcaster for remote 3D control
@@ -626,7 +629,7 @@ def apply_vanish_effect(camera_frame, state):
 def play_beep_async(freq, duration):
     def play():
         try:
-            if winsound:
+            if sys.platform == "win32" and winsound:
                 winsound.Beep(freq, duration)
         except Exception:
             pass
@@ -638,7 +641,7 @@ def play_shutter_sound():
 def play_rec_start():
     def play():
         try:
-            if winsound:
+            if sys.platform == "win32" and winsound:
                 winsound.Beep(880, 80)
                 winsound.Beep(1100, 80)
         except Exception:
@@ -648,7 +651,7 @@ def play_rec_start():
 def play_rec_stop():
     def play():
         try:
-            if winsound:
+            if sys.platform == "win32" and winsound:
                 winsound.Beep(1100, 80)
                 winsound.Beep(880, 80)
         except Exception:
@@ -661,7 +664,7 @@ def play_ui_click():
 def play_kamehameha_charge():
     def play():
         try:
-            if winsound:
+            if sys.platform == "win32" and winsound:
                 for f in range(120, 520, 15):
                     winsound.Beep(f, 15)
                 for _ in range(3):
