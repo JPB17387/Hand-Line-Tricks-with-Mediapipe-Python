@@ -104,7 +104,11 @@ When you run the app:
 2. **Live video** starts with a hand effect
 3. **Press keys** to interact:
    - **0-9** → Switch effects
-   - **R** → Toggle resolution (360p/720p)
+   - **R** → Toggle resolution (360p/720p; updated presets: Performance 360p / HD 720p / High Quality 1080p / 4K 2160p with fallback via `R` / `Shift+R`)
+   - **X** → Select Effect 10 (Peace Sign Vanish)
+   - **B / K** → Capture clean background (3-second countdown)
+   - **E** → Toggle Air Pen & Eraser Write Mode
+   - **T / Shift+G** → Toggle camera tone (`CAM: NATURAL` / `CAM: DIM`)
    - **B** → Toggle glow mode
   - **H** → Toggle hologram quality (Fast/Studio)
    - **F** → Toggle fullscreen
@@ -159,6 +163,30 @@ For more help, see **[TROUBLESHOOTING.md](readme/TROUBLESHOOTING.md)**.
 Your Hand Tricks application is ready to run. Choose an option above and launch!
 
 **Enjoy the effects!** 🚀
+
+---
+
+
+## Linux Quick Start (Omarchy Linux & Kubuntu)
+
+If you cloned on Windows or see `\r` carriage-return errors running `RUN.sh`:
+
+```bash
+sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh
+./RUN.sh
+```
+
+- Do **not** launch `RUN.bat` with `wine`; always use `./RUN.sh` or `source .venv/bin/activate && python main.py`.
+- **Omarchy Linux (Arch-based):** Install Python 3.8–3.12 (e.g. via `mise`), `tk`, and `v4l-utils` if not present.
+- **Kubuntu (Ubuntu/Debian-based):** `sudo apt update && sudo apt install -y python3-tk libgl1 libglib2.0-0 v4l-utils`
+- **Fresh `.venv` & OpenCV check:**
+  ```bash
+  python3.12 -m venv .venv
+  source .venv/bin/activate
+  pip install -r requirements.txt
+  pip list | grep -i opencv   # Ensure only opencv-python OR opencv-contrib-python is installed
+  ```
+- **Audio note:** `main.py` uses Windows-only `winsound` inside `try/except`, so sound feedback skips silently on Linux (`sounddevice` is not required).
 
 ---
 
