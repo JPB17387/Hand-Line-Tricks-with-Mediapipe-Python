@@ -300,6 +300,31 @@ python main.py
 
 ---
 
+---
+
+## Linux Setup Notes (Omarchy Linux & Kubuntu)
+
+- **Normalize `RUN.sh` before running (do not use `wine RUN.bat`):**
+  ```bash
+  sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh
+  ./RUN.sh
+  ```
+- **System packages:**
+  - **Omarchy Linux (Arch-based):** Install Python 3.8–3.12 (e.g., via `mise`), `tk`, and `v4l-utils`.
+  - **Kubuntu (Ubuntu/Debian-based):** `sudo apt update && sudo apt install -y python3-tk libgl1 libglib2.0-0 v4l-utils`
+- **Fresh `.venv` & OpenCV overlap check:**
+  - Ensure only one OpenCV package (`opencv-python` **or** `opencv-contrib-python`) is installed inside `.venv`:
+    ```bash
+    python3.12 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    pip list | grep -i opencv
+    ```
+- **Audio feedback:** `main.py` uses Windows-only `winsound` in `try/except` blocks; Linux skips beeps silently without needing `sounddevice`.
+- **New runtime controls:** **`E`** (Write Mode Air Pen/Eraser), **`T` / `Shift+G`** (`CAM: NATURAL` / `CAM: DIM`), **`R` / `Shift+R`** (`performance` / `hd` / `high` / `4k` quality presets), and **`X` / `B` / `K`** (Effect #10 + clean background capture).
+
+---
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
