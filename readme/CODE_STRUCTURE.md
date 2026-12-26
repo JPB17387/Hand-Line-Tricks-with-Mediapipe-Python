@@ -21,6 +21,19 @@ Refinements:
 ---
 
 
+---
+
+### Recent Additions (`main.py` & `hologram3d.py`)
+
+- **Effect #10 & Clean Background Pipeline (`main.py`)**: `detect_peace_sign()`, `update_vanish_state()`, `apply_vanish_effect()`, and `start_background_capture()` / `update_background_capture()` (`B` / `K` / `[ BG ]` 3-second countdown).
+- **Pinch & Rotation Helpers (`main.py`)**: `pinch_ratio()`, `update_pinch_grab_state()`, `smooth_rotation_step()`, `angle_delta_deg()`, and `reset_holo_grab_tracking()`.
+- **Camera Tone, Quality Presets & Tracking (`main.py`)**: `CAM_TONES`, `CAM_QUALITY_PRESETS`, `apply_camera_tone()`, `apply_camera_quality_filter()`, `apply_camera_quality_preset()`, and `prepare_tracking_rgb()` (capped at `640px` wide).
+- **Write Mode Engine (`main.py`)**: `AppState.write_mode` (`E`), `detect_air_pen_gesture()`, `detect_fist_gesture()`, `append_write_point()`, `erase_strokes_at()`, `render_write_strokes()` (tight ROI compositing for `solid`, `continuous`, `grooved`, `dash`), `write_hud_button_bounds()`, `handle_write_hud_action()`, and `draw_write_hud_bar()`.
+- **`christmas_tree` (`hologram3d.py`)**: `make_christmas_tree()` registered in `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS` (`(90, 255, 115)` BGR), supporting Fast (`0`) and Studio (`1`) quality modes. Holiday Spark & New Year countdown/fireworks hooks remain planned/in-progress.
+
+---
+
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
