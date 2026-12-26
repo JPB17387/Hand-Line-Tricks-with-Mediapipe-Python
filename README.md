@@ -193,7 +193,7 @@ python main.py
 
 ---
 
-## ✨ Recent Updates: Air Pen, Camera Presets, Precision Tracking & Holiday Updates
+##  Recent Updates: Air Pen, Camera Presets, Precision Tracking & Holiday Updates
 
 ### 1. Precision Pinch & 360° Rotation Smoothing
 - **Scale-Normalized Pinch Hysteresis:** Uses thumb-tip (`4`) to index-tip (`8`) distance divided by palm scale (`0`→`9`) with separate lock (`< 0.28`) and release (`> 0.38`) thresholds plus multi-frame debounce (`2` frames grab, `3` frames release) so micro-jitter does not drop holograms mid-drag.
@@ -216,7 +216,7 @@ python main.py
 
 ---
 
-## 🐧 Linux Setup & Run Guide (Omarchy Linux & Kubuntu)
+## Linux Setup & Run Guide (Omarchy Linux & Kubuntu)
 
 1. **Normalize Line Endings & Permissions (Never use `wine RUN.bat`):**
    ```bash
