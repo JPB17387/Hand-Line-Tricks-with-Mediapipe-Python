@@ -360,6 +360,28 @@ See [CHANGELOG.md](CHANGELOG.md) for detailed performance metrics.
 
 ---
 
+---
+
+## Recent Feature & Linux Troubleshooting Notes
+
+### 4K Preset Falls Back to 1080p / 720p
+- **`R` / `Shift+R`** cycles `performance` (`640x360`), `hd` (`1280x720`), `high` (`1920x1080`), and `4k` (`3840x2160`). If your webcam sensor or driver does not support `3840x2160`, `main.py` safely negotiates and falls back to the actual hardware size reported by `cap.get()` / `cap.read()` and displays it in the Diagnostic HUD (`D`). MediaPipe continues tracking on a `640px`-capped buffer so FPS stays responsive.
+
+### Camera Too Dark or Too Bright (`CAM: NATURAL` vs. `CAM: DIM`)
+- Press **`T`** or **`Shift+G`** to switch between `CAM: NATURAL` (balanced webcam pass-through) and `CAM: DIM` (low-key darkening for hologram contrast). Lowercase **`G`** remains assigned to Glow Mode.
+
+### Air Pen / Eraser Write Mode (`E`) Tips
+- Press **`E`** to enter/exit Write Mode independently of **`M`** (`3D HOLO`).
+- Extend only your index finger (`8`) with middle/ring/pinky curled to draw; open your palm to lift the pen (or preview the `ERASER: S/M/L` ring when `TOOL: ERASE` is active). Hovering HUD buttons pauses drawing so accidental strokes aren't added while changing `COLOR`, `SIZE`, `WT`, `TYPE`, or `CLEAR`.
+
+### Running on Omarchy Linux & Kubuntu
+- **CRLF / Permission Error on `RUN.sh`:** Run `sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh`, then `./RUN.sh`. Never run `wine RUN.bat` on Linux.
+- **OpenCV Wheel Conflict (`cv2` GUI/Import Errors):** Check `pip list | grep -i opencv` inside `.venv`; keep only `opencv-python` **or** `opencv-contrib-python` (uninstall both and reinstall one if both are present).
+- **Missing Tk / Camera Libs:** On Kubuntu run `sudo apt install -y python3-tk libgl1 libglib2.0-0 v4l-utils`; on Omarchy Linux ensure `tk`, `v4l-utils`, and Python 3.8–3.12 are installed.
+- **Audio Note:** `main.py` uses Windows-only `winsound` wrapped in `try/except`; Linux skips audio cues silently without needing `sounddevice`.
+
+---
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
