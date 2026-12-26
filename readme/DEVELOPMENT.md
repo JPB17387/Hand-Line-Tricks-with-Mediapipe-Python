@@ -57,6 +57,28 @@ When developing, customizing, or extending the **Hand Tricks** project, review t
 
 ---
 
+---
+
+## Recent Architecture Updates
+
+### 1. Decoupled Tracking, Pinch Hysteresis & Rotation Smoothing (`main.py`)
+- **`prepare_tracking_rgb(frame_bgr, max_width=640)`**: Downscales `hd`/`high`/`4k` frames to max `640px` width before MediaPipe inference so landmark latency remains decoupled from output resolution.
+- **`pinch_ratio()` & `update_pinch_grab_state()`**: Scale-normalizes thumb-to-index distance by wrist-to-middle-MCP scale (`0`→`9`), applying hysteresis (`0.28` grab / `0.38` release) and frame debounce (`2` grab / `3` release) across `AppState` tracking.
+- **`smooth_rotation_step()`**: Unwraps and clamps `estimate_hand_orientation()` deltas, applies adaptive EMA filtering, suppresses `< 0.6°/frame` micro-jitter, and updates unbounded `cube['rot_x']` / `cube['rot_y']`.
+- **`apply_camera_tone()` & `apply_camera_quality_preset()`**: Handles `"natural"` vs. `"dim"` LUT tone curves and safe `VideoCapture` preset negotiation (`performance`, `hd`, `high`, `4k`) with fallback to negotiated `cap.get()` / frame dimensions.
+
+### 2. Write Mode Polyline Engine & ROI Rendering (`main.py`)
+- **Lightweight Storage**: Strokes are stored in `AppState.write_strokes` as normalized `(nx, ny)` polyline dicts with caps (`MAX_WRITE_STROKES=120`, `MAX_WRITE_POINTS_PER_STROKE=400`, `MAX_TOTAL_WRITE_POINTS=6000`) instead of full-frame NumPy layers.
+- **Tight ROI Compositing**: `render_write_strokes()` computes each stroke's padded bounding box and blends only that ROI onto `final_image` after camera tone/quality filters and glow merging, and before HUD overlays and recording output.
+- **Segment-Level Erasure**: `erase_strokes_at()` uses point-to-segment distance (`_dist_sq_point_to_segment`) to split intersecting polylines cleanly without leaving stray vertices.
+- **Shared Hitboxes**: `write_hud_button_bounds()` drives HUD drawing, `mouse_callback()`, and index-fingertip dwell touch triggers (`handle_write_hud_action()`).
+
+### 3. `christmas_tree` Registration (`hologram3d.py`)
+- `make_christmas_tree()` builds a 4-tier conical bough wireframe with diagonal lattice ribs, trunk/collar, faceted star topper, and ornament hubs; registered under `'christmas_tree'` in `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS` (BGR `(90, 255, 115)`), supporting both Fast (`0`) and Studio (`1`) quality flags.
+- **Planned / In-Progress:** Holiday Spark seasonal snow/tree particle overlays and New Year countdown/fireworks hooks.
+
+---
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
