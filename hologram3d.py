@@ -911,6 +911,102 @@ def make_satellite():
     return np.array(verts, dtype=np.float32), edges, {'big_points': big_pts}
 
 
+def make_christmas_tree():
+    """Procedural 3D Holographic Christmas Tree with 4 stepped conical bough
+    tiers, diagonal lattice ribs, cylindrical trunk with ground collar,
+    3D faceted star topper, and spiraling ornament hubs."""
+    verts = []
+    edges = []
+    n = 8
+
+    def add_ring(y, radius, count=n):
+        base = len(verts)
+        for k in range(count):
+            a = 2.0 * math.pi * k / count
+            verts.append((radius * math.cos(a), y, radius * math.sin(a)))
+        for k in range(count):
+            edges.append((base + k, base + (k + 1) % count))
+        return base
+
+    # Ground collar above projector disc and short flared trunk
+    collar_base = add_ring(0.88, 0.44)
+    trunk_bot = add_ring(0.86, 0.17)
+    trunk_top = add_ring(0.54, 0.15)
+    for k in range(n):
+        edges.append((collar_base + k, trunk_bot + k))
+        edges.append((trunk_bot + k, trunk_top + k))
+
+    # Tiered foliage: (y_outer, r_outer, y_inner, r_inner)
+    tiers = [
+        (0.54, 0.88, 0.24, 0.46),
+        (0.28, 0.68, -0.02, 0.34),
+        (0.02, 0.50, -0.26, 0.24),
+        (-0.22, 0.32, -0.44, 0.14),
+    ]
+    ornament_slots = [
+        (0, 3, 6),
+        (1, 4, 7),
+        (2, 6),
+        (0, 4),
+    ]
+
+    big_pts = []
+    prev_inner = None
+    for t_idx, (y_out, r_out, y_in, r_in) in enumerate(tiers):
+        outer_base = add_ring(y_out, r_out)
+        inner_base = add_ring(y_in, r_in)
+
+        if t_idx == 0:
+            for k in range(n):
+                edges.append((trunk_top + k, outer_base + k))
+        else:
+            for k in range(n):
+                edges.append((prev_inner + k, outer_base + k))
+
+        for k in range(n):
+            edges.append((outer_base + k, inner_base + k))
+            edges.append((outer_base + k, inner_base + (k + 1) % n))
+
+        for slot in ornament_slots[t_idx]:
+            big_pts.append(outer_base + slot)
+
+        prev_inner = inner_base
+
+    # Crown apex connecting top foliage collar to the star mount
+    crown_apex = len(verts)
+    verts.append((0.0, -0.60, 0.0))
+    for k in range(n):
+        edges.append((prev_inner + k, crown_apex))
+
+    # 3D faceted 5-pointed star topper
+    star_cy = -0.78
+    star_r_out = 0.18
+    star_r_in = 0.075
+    star_dz = 0.07
+    star_base = len(verts)
+    for p in range(10):
+        a = math.pi * p / 5.0
+        r = star_r_out if p % 2 == 0 else star_r_in
+        verts.append((r * math.sin(a), star_cy - r * math.cos(a), 0.0))
+    for p in range(10):
+        edges.append((star_base + p, star_base + (p + 1) % 10))
+        if p % 2 == 0:
+            big_pts.append(star_base + p)
+
+    front_hub = len(verts)
+    verts.append((0.0, star_cy, star_dz))
+    back_hub = len(verts)
+    verts.append((0.0, star_cy, -star_dz))
+    for p in range(10):
+        edges.append((front_hub, star_base + p))
+        edges.append((back_hub, star_base + p))
+
+    # Mount star bottom valley (p = 5) onto crown apex
+    edges.append((crown_apex, star_base + 5))
+
+    return np.array(verts, dtype=np.float32), edges, {'big_points': big_pts}
+
+
 # ---------------------------------------------------------------------------
 # Registry & Model Catalog (16 Holographic Objects)
 # ---------------------------------------------------------------------------
@@ -942,6 +1038,7 @@ MODEL_ORDER = [
     'heart',      # 🫀 Cyber Heart
     'drone',      # 🚁 Tactical Drone
     'satellite',  # 🛰️ Orbital Satellite
+    'christmas_tree',  # 🎄 Christmas Tree
 ]
 
 _BUILDERS = {
@@ -961,6 +1058,7 @@ _BUILDERS = {
     'heart': _wrap2(make_heart),
     'drone': _wrap2(make_drone),
     'satellite': _wrap2(make_satellite),
+    'christmas_tree': _wrap2(make_christmas_tree),
 }
 
 MODEL_LABELS = {
@@ -980,6 +1078,7 @@ MODEL_LABELS = {
     'heart': 'Cyber Heart',
     'drone': 'Tactical Drone',
     'satellite': 'Satellite',
+    'christmas_tree': 'Christmas Tree',
 }
 
 # Vibrant sci-fi holographic neon tints per object (BGR format)
@@ -1000,6 +1099,7 @@ MODEL_COLORS = {
     'heart': (120, 80, 255),       # Pulsing Crimson Red
     'drone': (120, 240, 140),      # High-Tech Emerald Green
     'satellite': (255, 200, 90),   # Solar Deep Cyan
+    'christmas_tree': (90, 255, 115),  # Festive Emerald Green
 }
 
 _cache = {}
