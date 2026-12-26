@@ -61,6 +61,7 @@ Press **`H`** to switch hologram quality: **Studio** adds a translucent volume, 
 | 🫀 | **Cyber Heart** | 3D faceted cyberpunk anatomical heart with ventricle curves, atrium chambers, and curved aortic arch conduit. | Pulsing Crimson |
 | 🚁 | **Tactical Drone** | High-tech quadcopter with central fuselage pod, 4 carbon-fiber arms, 4 rotor discs, landing skids, and forward camera gimbal. | Emerald Green |
 | 🛰️ | **Satellite** | Space satellite with cuboid instrument bus, dual solar panel arrays with individual grid cells, and parabolic dish antenna. | Solar Deep Cyan |
+| 🎄 | **Christmas Tree** | Stepped 4-tier conical foliage boughs with diagonal lattice ribs, cylindrical trunk with ground collar, 3D faceted star topper, and spiraling ornament hubs. | Festive Emerald Green |
 
 ---
 
@@ -134,6 +135,10 @@ Switch between effects 0 through 9 by pressing their number keys. Select Effect 
 | **`O`** | Toggle Hand Outline | Hides/shows the hand skeleton lines. |
 | **`D`** | Toggle HUD | Shows or hides the diagnostic dashboard (FPS, latency, glow mode). |
 | **`R`** | Toggle Resolution | Switches between **640x360** (Performance) and **1280x720** (Quality). |
+| **`R` / `Shift+R`** | Cycle Camera Quality | Cycles `performance` (`640x360`), `hd` (`1280x720`), `high` (`1920x1080`), and `4k` (`3840x2160` with safe fallback). |
+| **`T` / `Shift+G`** | Toggle Camera Tone | Toggles webcam brightness mode between `natural` (`CAM: NATURAL`) and `dim` (`CAM: DIM`). |
+| **`E`** | Toggle Write Mode | Toggles Air Pen & Eraser Mode independently of `3D HOLO` (`M`). |
+| **`K`** | Capture Clean Background | Alias for `B` to trigger the 3-second clean-background countdown. |
 | **`H`** | Hologram Quality | Toggles **Studio** volume shading and **Fast** wireframe rendering. |
 | **`F`** | Toggle Fullscreen | Maximizes window to borderless fullscreen. |
 | **`C`** | Screenshot | Captures and saves frame to `captures/`. |
@@ -144,3 +149,43 @@ Switch between effects 0 through 9 by pressing their number keys. Select Effect 
 | **`=` `-`** | Zoom Hologram | Manually zooms active hologram in/out. |
 | **`W`** | Toggle WebSocket Server | Broadcasts landmarks on port 8765. |
 | **`Q`** | Quit / Exit | Closes window and releases camera. |
+
+---
+
+## ✨ Recent Feature Additions
+
+### 🎯 Precision Pinch Hysteresis & Smoothed 360° Rotation
+- **Scale-Normalized Pinch Hysteresis:** Computes thumb-tip (`4`) to index-tip (`8`) distance divided by palm scale (`0`→`9`) with separate lock (`< 0.28`) and release (`> 0.38`) thresholds plus debounce (`2` frames grab, `3` frames release).
+- **Rotation Filtering:** Applies adaptive EMA smoothing to drag and `estimate_hand_orientation()` wrist deltas, clamps single-frame wrist spikes (`[-12°, 12°]` after ignoring `> 60°` jumps), suppresses `< 0.6°/frame` micro-jitter while grabbed, and keeps `rot_x` and `rot_y` unbounded.
+
+### 🌗 Camera Output Brightness Mode (`CAM: NATURAL` / `CAM: DIM`)
+- Toggle with **`T`** or **`Shift+G`** (keeping **`G`** for Glow Mode):
+  - **`natural` (default):** Balanced webcam pass-through with subtle gamma recovery only when underexposed, preserving shadows.
+  - **`dim`:** Contrast-preserving low-key LUT darkening so holograms and glow effects stand out sharply.
+
+### 📷 Camera Quality Filter Presets & Decoupled Tracking
+- Cycle with **`R`** (forward) or **`Shift+R`** (backward):
+  - **`performance` (`640x360`)**: Low-latency default capture.
+  - **`hd` (`1280x720`)**: Crisp HD capture.
+  - **`high` (`1920x1080`)**: High Quality capture with mild denoise and unsharp polish.
+  - **`4k` (`3840x2160`)**: Requests `4K` hardware resolution via `CAP_PROP_FRAME_WIDTH` / `CAP_PROP_FRAME_HEIGHT` with detail polish and safe fallback to the actual negotiated size, transparently displayed in the Diagnostic HUD (`D`).
+- **Decoupled Tracking Buffer:** MediaPipe runs on a resized RGB frame capped at `640px` width during `hd`, `high`, and `4k` capture.
+
+### ✍️ Gesture-Driven Air Pen & Eraser Mode (`E`)
+- **Independent Toggle:** Press **`E`** to toggle `AppState.write_mode` without altering `3D HOLO` (`M`).
+- **Touchable / Clickable Write HUD Bar:** All options can be switched via mouse click or index-fingertip dwell (`14` frames, `20` frames for dwell-protected `CLEAR`):
+  - **`TOOL: PEN / ERASE`**, **`COLOR`** (Cyan, Amber, Green, Magenta, White, Crimson), **`SIZE: S / M / L`**, **`WT: LIGHT / MED / BOLD`**, **`TYPE: SOLID / CONTINUOUS / GROOVED / DASH`**, **`ERASER: S / M / L`**, and **`CLEAR`**.
+- **Stroke Types & Weights:**
+  - `solid`: Anti-aliased polyline with optional bright inner core.
+  - `continuous`: Chaikin-smoothed ribbon with subtle endpoint taper.
+  - `grooved`: Dark outer recessed trench, beveled rim, and bright inner engraved channel.
+  - `dash`: Uniform arc-length spaced dashes.
+  - Combines `SIZE` (radius) and `WT` (opacity + core contrast).
+- **Air Pen & Eraser Gestures:**
+  - Extended index finger (`8`) with middle/ring/pinky curled draws EMA-smoothed strokes; leaving the frame, hovering HUD buttons, or changing gesture breaks the polyline cleanly.
+  - `TOOL: ERASE` (or a closed fist inside Write Mode) activates a circular reticle scaled to `ERASER: S / M / L`; open palm previews the ring before erasing, and pointing, pinching, or fisting removes intersecting stroke segments in real time.
+  - Respects `hide_hand_lines` (`O`): keeps the pen/eraser tip cursor crisp without forcing full skeleton lines.
+
+### 🎄 Christmas Tree Hologram & Holiday Spark Plan
+- **Shipped (`hologram3d.py`):** `christmas_tree` (`Christmas Tree`, festive emerald green `(90, 255, 115)` BGR) is registered in `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS`, supporting both **Fast** and **Studio** modes.
+- **Planned / In-Progress:** Holiday Spark seasonal snow/tree particle overlays and New Year countdown/fireworks hooks.
