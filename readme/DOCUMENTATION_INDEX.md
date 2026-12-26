@@ -9,6 +9,16 @@
 ---
 
 
+- **Recent Updates (`README.md`, `FEATURES.md`, `DEVELOPMENT.md`, `QUICK_START.md`)**:
+  - Effect #10 (Peace Sign Anime Vanish + `B`/`K` 3-second clean-background capture).
+  - `christmas_tree` 3D hologram model (`hologram3d.py`, emerald `(90, 255, 115)` BGR) and planned/in-progress Holiday Spark & New Year countdown hooks.
+  - Scale-normalized pinch hysteresis, EMA/deadzone 360° rotation smoothing, `cam_tone` (`T` / `Shift+G`: `natural` vs. `dim`), `cam_quality` presets (`R` / `Shift+R`: `performance`, `hd`, `high`, `4k` with fallback), and `640px`-capped decoupled MediaPipe tracking.
+  - Gesture-driven Air Pen & Eraser Write Mode (`E`) with clickable/dwell HUD controls (`TOOL`, `COLOR`, `SIZE`, `WT`, `TYPE`, `ERASER`, `CLEAR`).
+  - Linux setup notes for Omarchy Linux & Kubuntu (`sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh`, `./RUN.sh`, fresh `.venv`, OpenCV wheel overlap check).
+
+---
+
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
