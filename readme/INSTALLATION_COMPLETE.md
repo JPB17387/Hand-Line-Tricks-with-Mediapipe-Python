@@ -299,6 +299,21 @@ The app includes:
 ---
 
 
+---
+
+## Recent Feature & Linux Updates
+
+- **New Controls & Modes:**
+  - **`E`**: Toggle Gesture-Driven Air Pen & Eraser Write Mode (`TOOL`, `COLOR`, `SIZE`, `WT`, `TYPE`, `ERASER`, `CLEAR`).
+  - **`T` / `Shift+G`**: Toggle camera tone (`CAM: NATURAL` / `CAM: DIM`).
+  - **`R` / `Shift+R`**: Cycle quality presets (`performance` `640x360`, `hd` `1280x720`, `high` `1920x1080`, `4k` `3840x2160` with safe fallback and `640px`-capped MediaPipe tracking).
+  - **`X` & `B` / `K`**: Effect #10 (Peace Sign Anime Vanish) and 3-second clean-background countdown.
+  - **`M` / `N`**: Includes the new `christmas_tree` (**Christmas Tree**) 3D hologram (`hologram3d.py`); Holiday Spark snow/fireworks remain planned/in-progress.
+- **Linux (Omarchy Linux & Kubuntu):** Strip CRLF via `sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh`, launch natively with `./RUN.sh` (avoid `wine RUN.bat`), create a fresh Python 3.8–3.12 `.venv`, verify `opencv-python` vs. `opencv-contrib-python` is not duplicated, and note `winsound` skips silently on Linux (`sounddevice` not required).
+
+---
+
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
