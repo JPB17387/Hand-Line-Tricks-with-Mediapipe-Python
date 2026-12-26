@@ -317,6 +317,19 @@ Total:             10 files modified/created
 ---
 
 
+---
+
+## Recent Feature & Documentation Updates
+
+- **Effect #10 (Peace Sign Anime Vanish):** 8-frame debounced ✌️ dissolve over a clean background captured via `B` / `K` / `[ BG ]` (3-second countdown).
+- **3D Hologram Expansion (`hologram3d.py`):** Added `christmas_tree` (`Christmas Tree`, emerald BGR `(90, 255, 115)`) in `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS` for Fast & Studio modes (17 total models). Holiday Spark seasonal snow/tree effects and New Year countdown/fireworks hooks remain planned/in-progress.
+- **Tracking, Camera Tone & Quality Presets (`main.py`):** Added scale-normalized pinch hysteresis + debounce, EMA/deadzone-smoothed 360° rotation, `cam_tone` (`T` / `Shift+G`: `natural` vs. `dim`), `cam_quality` presets (`R` / `Shift+R`: `performance`, `hd`, `high`, `4k` with fallback), and `640px`-capped decoupled MediaPipe tracking.
+- **Air Pen & Eraser Write Mode (`main.py`):** Independent **`E`** toggle with fingertip-dwell/clickable HUD (`TOOL`, `COLOR`, `SIZE`, `WT`, `TYPE`, `ERASER`, `CLEAR`), 4 stroke styles (`solid`, `continuous`, `grooved`, `dash`), and real-time segment erasure.
+- **Linux Run Support (Omarchy Linux & Kubuntu):** Native `./RUN.sh` after `sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh` (no `wine RUN.bat`), fresh `.venv`, OpenCV package overlap verification, and `winsound` vs. `sounddevice` clarification.
+
+---
+
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>
