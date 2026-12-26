@@ -96,6 +96,46 @@ EFFECT_NAMES = {
     10: "Peace Sign Vanish"
 }
 
+CAM_TONES = ("natural", "dim")
+
+CAM_QUALITY_PRESETS = {
+    "performance": {"width": 640, "height": 360, "label": "Performance"},
+    "hd": {"width": 1280, "height": 720, "label": "HD"},
+    "high": {"width": 1920, "height": 1080, "label": "High Quality"},
+    "4k": {"width": 3840, "height": 2160, "label": "4K"},
+}
+CAM_QUALITY_ORDER = ["performance", "hd", "high", "4k"]
+
+_DIM_LUT = np.clip(
+    ((np.arange(256, dtype=np.float32) / 255.0) ** 1.35) * 0.42 * 255.0, 0, 255
+).astype(np.uint8)
+_NATURAL_RECOVERY_LUT = np.clip(
+    ((np.arange(256, dtype=np.float32) / 255.0) ** 0.86) * 255.0, 0, 255
+).astype(np.uint8)
+
+WRITE_COLORS = [
+    ("CYAN", (255, 225, 60)),
+    ("AMBER", (40, 185, 255)),
+    ("GREEN", (90, 255, 110)),
+    ("MAGENTA", (235, 80, 255)),
+    ("WHITE", (250, 250, 255)),
+    ("CRIMSON", (75, 65, 255)),
+]
+WRITE_SIZES = ("S", "M", "L")
+WRITE_SIZE_RADII = {"S": 2, "M": 4, "L": 8}
+WRITE_WEIGHTS = ("LIGHT", "MED", "BOLD")
+WRITE_WEIGHT_PARAMS = {
+    "LIGHT": {"alpha": 0.55, "core": 0.45},
+    "MED":   {"alpha": 0.80, "core": 0.72},
+    "BOLD":  {"alpha": 0.96, "core": 1.00},
+}
+WRITE_TYPES = ("solid", "continuous", "grooved", "dash")
+WRITE_ERASER_SIZES = ("S", "M", "L")
+WRITE_ERASER_RADII = {"S": 18, "M": 34, "L": 54}
+MAX_WRITE_STROKES = 120
+MAX_WRITE_POINTS_PER_STROKE = 400
+MAX_TOTAL_WRITE_POINTS = 6000
+
 def choose_camera():
     selected_camera = [0]
     
@@ -242,6 +282,14 @@ class AppState:
         self.glow_mode = 0  # 0: Optimized, 1: Standard, 2: Off
         self.holo_quality = 1  # 0: Fast geometry, 1: Volumetric studio render
         self.fullscreen = False
+        self.cam_tone = "natural"        # "natural" (default) or "dim"
+        self.cam_quality = "performance"  # "performance", "hd", "high", "4k"
+        self.requested_resolution = (w, h)
+        self.actual_resolution = (w, h)
+        self.tracking_resolution = (
+            min(w, 640),
+            h if w <= 640 else max(1, int(round(h * 640.0 / max(1, w)))),
+        )
         
         # Interactive toggles
         # Keep the camera image natural by default.  Landmarks are still tracked,
@@ -275,6 +323,15 @@ class AppState:
         
         self.prev_grab_pos = None     # (x, y) of grabbing hand in previous frame
         self.prev_hand_pose = None    # 3D hand orientation (pitch, yaw, roll) in previous frame
+        self.smoothed_hand_pose = None
+        self.smoothed_rot_delta = {'x': 0.0, 'y': 0.0, 'z': 0.0}
+        self.rot_deadzone_deg = 0.6
+        self.pinch_grab_ratio = 0.28
+        self.pinch_release_ratio = 0.38
+        self.pinch_grab_debounce = 2
+        self.pinch_release_debounce = 3
+        self.pinch_grab_frames = 0
+        self.pinch_release_frames = 0
         self.prev_index_pos = None    # Legacy fallback pointer
         self.holo_grab_span = None    # Baseline hand span for single-hand depth zoom
         self.holo_phase = 0.0         # Animation clock for the volumetric renderer
@@ -282,6 +339,19 @@ class AppState:
         # Touch UI button dwell counters: {btn_name: dwell_frames}
         self.touch_dwell = {}
         self.holo_ui_action = None
+
+        # Air Pen & Eraser Write Mode state (independent of 3D HOLO)
+        self.write_mode = False
+        self.write_tool = "pen"          # "pen" or "erase"
+        self.write_color_idx = 0         # Index into WRITE_COLORS
+        self.write_size = "M"            # "S", "M", "L"
+        self.write_weight = "MED"        # "LIGHT", "MED", "BOLD"
+        self.write_type = "solid"        # "solid", "continuous", "grooved", "dash"
+        self.write_eraser_size = "M"     # "S", "M", "L"
+        self.write_strokes = []          # List of lightweight polyline stroke dicts
+        self.write_active_stroke = None
+        self.write_smoothed_pt = None    # EMA-smoothed normalized (x, y) pen point
+        self.write_cursor = None         # {'mode': 'pen'|'erase_preview'|'erase_active', 'pos': (x, y), 'radius': int}
         
         self.ws_running = False
         self.ws_port = 8765
@@ -520,6 +590,261 @@ def pinch_distance(hand):
     x2, y2 = hand[8].x, hand[8].y
     return math.hypot(x1 - x2, y1 - y2)
 
+def pinch_ratio(hand, w=1.0, h=1.0):
+    """Compute thumb-tip (4) to index-tip (8) distance normalized by palm scale (wrist 0 to middle-MCP 9)."""
+    if not hand or len(hand) <= 9:
+        return None
+    palm_scale = math.hypot((hand[9].x - hand[0].x) * w, (hand[9].y - hand[0].y) * h)
+    if palm_scale < 1e-4:
+        return None
+    tip_dist = math.hypot((hand[4].x - hand[8].x) * w, (hand[4].y - hand[8].y) * h)
+    return tip_dist / palm_scale
+
+def angle_delta_deg(cur_deg, prev_deg):
+    """Return shortest signed angular delta in (-180, 180] degrees."""
+    return ((cur_deg - prev_deg + 180.0) % 360.0) - 180.0
+
+def reset_holo_grab_tracking(state):
+    """Clear active grab smoothing and debounce state on release."""
+    state.grabbed = False
+    state.grab_hand_idx = None
+    state.pinch_grab_frames = 0
+    state.pinch_release_frames = 0
+    state.prev_grab_pos = None
+    state.prev_hand_pose = None
+    state.smoothed_hand_pose = None
+    state.smoothed_rot_delta = {'x': 0.0, 'y': 0.0, 'z': 0.0}
+    state.holo_grab_span = None
+
+def update_pinch_grab_state(state, hands):
+    """Scale-normalized pinch hysteresis with frame debounce and hover detection.
+
+    Returns (is_grabbed, active_hand, active_hand_idx, pinch_midpoint).
+    """
+    hx, hy = state.cube['pos']
+    h_size = state.cube.get('size', 80)
+    hit_radius = max(90, int(h_size * 1.35))
+
+    state.hover_near_holo = False
+    candidates = []
+    for h_idx, hand in enumerate(hands):
+        tx = int(hand[4].x * state.w)
+        ty = int(hand[4].y * state.h)
+        ix = int(hand[8].x * state.w)
+        iy = int(hand[8].y * state.h)
+        p_mid = ((tx + ix) // 2, (ty + iy) // 2)
+        d_holo = math.hypot(p_mid[0] - hx, p_mid[1] - hy)
+        if d_holo < hit_radius:
+            state.hover_near_holo = True
+        ratio = pinch_ratio(hand, state.w, state.h)
+        candidates.append((h_idx, hand, p_mid, d_holo, ratio))
+
+    if state.grabbed:
+        held = None
+        if state.grab_hand_idx is not None and state.grab_hand_idx < len(candidates):
+            held = candidates[state.grab_hand_idx]
+        if held is None and state.prev_grab_pos is not None and candidates:
+            held = min(
+                candidates,
+                key=lambda item: math.hypot(
+                    item[2][0] - state.prev_grab_pos[0],
+                    item[2][1] - state.prev_grab_pos[1],
+                ),
+            )
+
+        if held is not None and held[4] is not None and held[4] <= state.pinch_release_ratio:
+            state.pinch_release_frames = 0
+            state.grab_hand_idx = held[0]
+            return True, held[1], held[0], held[2]
+
+        state.pinch_release_frames += 1
+        if state.pinch_release_frames < state.pinch_release_debounce:
+            if held is not None:
+                state.grab_hand_idx = held[0]
+                return True, held[1], held[0], held[2]
+            return True, None, state.grab_hand_idx, state.prev_grab_pos
+
+        reset_holo_grab_tracking(state)
+        return False, None, None, None
+
+    # Not currently grabbed: require pinch below grab_ratio near hologram
+    grab_candidate = None
+    for item in candidates:
+        _, _, _, d_holo, ratio = item
+        if ratio is not None and ratio < state.pinch_grab_ratio and d_holo < hit_radius:
+            grab_candidate = item
+            break
+
+    if grab_candidate is not None:
+        state.pinch_grab_frames += 1
+        if state.pinch_grab_frames >= state.pinch_grab_debounce:
+            state.grabbed = True
+            state.grab_hand_idx = grab_candidate[0]
+            state.pinch_release_frames = 0
+            return True, grab_candidate[1], grab_candidate[0], grab_candidate[2]
+    else:
+        state.pinch_grab_frames = 0
+
+    return False, None, None, None
+
+def smooth_rotation_step(state, dx, dy, active_hand):
+    """Apply EMA smoothing, wrist spike clamping, and deadzone to hologram rotation."""
+    scale_ref = 640.0 / max(1, state.w)
+    raw_rx = dy * scale_ref * 0.55
+    raw_ry = dx * scale_ref * 0.70
+    raw_rz = 0.0
+
+    cur_pitch, cur_yaw, cur_roll = estimate_hand_orientation(active_hand, state.w, state.h)
+    if state.smoothed_hand_pose is None:
+        state.smoothed_hand_pose = (cur_pitch, cur_yaw, cur_roll)
+    else:
+        sp, sy, sr = state.smoothed_hand_pose
+        sp = sp + angle_delta_deg(cur_pitch, sp) * 0.45
+        sy = sy + angle_delta_deg(cur_yaw, sy) * 0.45
+        sr = sr + angle_delta_deg(cur_roll, sr) * 0.45
+        state.smoothed_hand_pose = (sp, sy, sr)
+
+    if state.prev_hand_pose is not None:
+        dp = angle_delta_deg(state.smoothed_hand_pose[0], state.prev_hand_pose[0])
+        dy_p = angle_delta_deg(state.smoothed_hand_pose[1], state.prev_hand_pose[1])
+        dr = angle_delta_deg(state.smoothed_hand_pose[2], state.prev_hand_pose[2])
+
+        # Reject wrap/tracking glitches (>60 deg) and clamp wrist spikes
+        if abs(dp) < 60.0:
+            raw_rx += max(-12.0, min(12.0, dp)) * 0.35
+        if abs(dy_p) < 60.0:
+            raw_ry += max(-12.0, min(12.0, dy_p)) * 0.35
+        if abs(dr) < 60.0:
+            raw_rz += max(-12.0, min(12.0, dr)) * 0.45
+    state.prev_hand_pose = state.smoothed_hand_pose
+
+    deadzone = state.rot_deadzone_deg
+    applied = {}
+    for axis, raw_val in (('x', raw_rx), ('y', raw_ry), ('z', raw_rz)):
+        alpha = min(0.72, max(0.28, 0.28 + abs(raw_val) * 0.04))
+        prev_s = state.smoothed_rot_delta.get(axis, 0.0)
+        smoothed = prev_s * (1.0 - alpha) + raw_val * alpha
+        state.smoothed_rot_delta[axis] = smoothed
+        applied[axis] = 0.0 if abs(smoothed) < deadzone else smoothed
+
+    # Keep rot_x and rot_y unbounded for continuous 360-degree spins
+    state.cube['rot_x'] = state.cube.get('rot_x', 0.0) + applied['x']
+    state.cube['rot_y'] = state.cube.get('rot_y', 0.0) + applied['y']
+    state.cube['rot_z'] = state.cube.get('rot_z', 0.0) + applied['z']
+    state.cube['vel']['rot_x'] = applied['x'] * 1.15
+    state.cube['vel']['rot_y'] = applied['y'] * 1.15
+    state.cube['vel']['rot_z'] = applied['z'] * 0.85
+
+def apply_camera_tone(frame, cam_tone):
+    """Render natural balanced webcam output or moody dim low-key backdrop."""
+    if cam_tone == "dim":
+        return cv2.LUT(frame, _DIM_LUT)
+    # Natural mode: pass through balanced frame; gently lift shadows only if underexposed
+    sample = frame[::16, ::16]
+    if sample.size > 0 and float(np.mean(sample)) < 72.0:
+        return cv2.LUT(frame, _NATURAL_RECOVERY_LUT)
+    return frame
+
+def apply_camera_quality_filter(frame, cam_quality):
+    """Apply optional crispness/denoise polish for High Quality and 4K modes."""
+    if cam_quality == "high":
+        smooth = cv2.GaussianBlur(frame, (3, 3), 0.7)
+        detail = cv2.GaussianBlur(smooth, (0, 0), 1.4)
+        return cv2.addWeighted(smooth, 1.24, detail, -0.24, 0)
+    if cam_quality == "4k":
+        detail = cv2.GaussianBlur(frame, (0, 0), 1.2)
+        return cv2.addWeighted(frame, 1.18, detail, -0.18, 0)
+    return frame
+
+def prepare_tracking_rgb(frame_bgr, max_width=640):
+    """Build a downscaled RGB buffer for MediaPipe so high/4K capture stays responsive."""
+    h, w = frame_bgr.shape[:2]
+    if w > max_width:
+        scale = max_width / float(w)
+        track_w = max_width
+        track_h = max(1, int(round(h * scale)))
+        track_bgr = cv2.resize(frame_bgr, (track_w, track_h), interpolation=cv2.INTER_AREA)
+    else:
+        track_w, track_h = w, h
+        track_bgr = frame_bgr
+    return cv2.cvtColor(track_bgr, cv2.COLOR_BGR2RGB), track_w, track_h
+
+def apply_camera_quality_preset(cap, camera_index, preset_key, state, window_name):
+    """Switch camera capture preset with safe hardware resolution negotiation and fallback."""
+    preset = CAM_QUALITY_PRESETS[preset_key]
+    req_w, req_h = preset["width"], preset["height"]
+    label = preset["label"]
+
+    if state.is_recording:
+        state.is_recording = False
+        if state.video_writer:
+            state.video_writer.release()
+            state.video_writer = None
+        play_rec_stop()
+
+    cap.release()
+
+    # Try requested resolution, then progressively safer fallbacks if driver rejects frames
+    fallback_chain = [(req_w, req_h)]
+    for cand in [(1920, 1080), (1280, 720), (640, 360)]:
+        if cand[0] < req_w and cand not in fallback_chain:
+            fallback_chain.append(cand)
+
+    new_cap = None
+    actual_w, actual_h = req_w, req_h
+    for cand_w, cand_h in fallback_chain:
+        attempt = cv2.VideoCapture(camera_index)
+        if not attempt.isOpened():
+            attempt.release()
+            continue
+        attempt.set(cv2.CAP_PROP_FRAME_WIDTH, cand_w)
+        attempt.set(cv2.CAP_PROP_FRAME_HEIGHT, cand_h)
+        attempt.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        got_w = int(attempt.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        got_h = int(attempt.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        test_frame = None
+        for _ in range(5):
+            ret, frm = attempt.read()
+            if ret and frm is not None and frm.size > 0:
+                test_frame = frm
+                break
+        if test_frame is not None:
+            actual_h, actual_w = test_frame.shape[:2]
+            new_cap = attempt
+            break
+        if got_w > 0 and got_h > 0:
+            actual_w, actual_h = got_w, got_h
+        attempt.release()
+
+    if new_cap is None:
+        new_cap = cv2.VideoCapture(camera_index)
+        actual_w = int(new_cap.get(cv2.CAP_PROP_FRAME_WIDTH) or state.w)
+        actual_h = int(new_cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or state.h)
+
+    state.cam_quality = preset_key
+    state.requested_resolution = (req_w, req_h)
+    state.actual_resolution = (actual_w, actual_h)
+    state.w = actual_w
+    state.h = actual_h
+    state.init_ripple_maps(actual_w, actual_h)
+    if state.bg_frame is not None:
+        state.set_background_frame(
+            cv2.resize(state.bg_frame, (actual_w, actual_h), interpolation=cv2.INTER_LINEAR)
+        )
+    state.ghost_buffer.clear()
+    state.particles.clear()
+    state.orbit_particles.clear()
+    state.digital_chars.clear()
+    state.goku_particles.clear()
+    cv2.setMouseCallback(window_name, mouse_callback, state)
+
+    if (actual_w, actual_h) != (req_w, req_h):
+        state.set_notification(f"{label}: fallback {actual_w}x{actual_h}")
+    else:
+        state.set_notification(f"Quality: {label} ({actual_w}x{actual_h})")
+    return new_cap, actual_w, actual_h
+
 def estimate_hand_orientation(hand, w, h):
     """Estimate 3D orientation (pitch, yaw, roll) in degrees from 21 MediaPipe hand landmarks."""
     if not hand or len(hand) < 18:
@@ -552,6 +877,461 @@ def is_open_palm(hand):
         if d_tip < d_joint * 1.15:
             return False
     return True
+
+def detect_air_pen_gesture(hand):
+    """Return True when index (8) is extended while middle (12), ring (16), and pinky (20) are curled."""
+    if not hand or len(hand) < 21:
+        return False
+
+    def dist(a, b):
+        return math.hypot(hand[a].x - hand[b].x, hand[a].y - hand[b].y)
+
+    palm_len = dist(0, 9)
+    if palm_len < 1e-4:
+        return False
+
+    index_extended = dist(0, 8) > dist(0, 6) * 1.12
+    middle_curled = dist(0, 12) < dist(0, 10) * 1.08
+    ring_curled = dist(0, 16) < dist(0, 14) * 1.08
+    pinky_curled = dist(0, 20) < dist(0, 18) * 1.08
+    return index_extended and middle_curled and ring_curled and pinky_curled
+
+def detect_fist_gesture(hand):
+    """Return True when all four fingers (index through pinky) are curled into a fist."""
+    if not hand or len(hand) < 21:
+        return False
+
+    def dist(a, b):
+        return math.hypot(hand[a].x - hand[b].x, hand[a].y - hand[b].y)
+
+    if dist(0, 9) < 1e-4:
+        return False
+
+    return all(dist(0, tip) < dist(0, pip) * 1.08 for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18)))
+
+def finish_active_write_stroke(state):
+    """Commit the active air-pen stroke into persisted strokes and break continuity."""
+    if state.write_active_stroke is not None:
+        if len(state.write_active_stroke['points']) >= 2:
+            state.write_strokes.append(state.write_active_stroke)
+            _trim_write_history(state)
+        state.write_active_stroke = None
+    state.write_smoothed_pt = None
+
+def _trim_write_history(state):
+    """Cap persisted stroke count and total point count for modest hardware."""
+    while len(state.write_strokes) > MAX_WRITE_STROKES:
+        state.write_strokes.pop(0)
+    total_pts = sum(len(s['points']) for s in state.write_strokes)
+    while total_pts > MAX_TOTAL_WRITE_POINTS and state.write_strokes:
+        removed = state.write_strokes.pop(0)
+        total_pts -= len(removed['points'])
+
+def append_write_point(state, nx, ny):
+    """Append a smoothed normalized point to the active stroke, capping per-stroke size."""
+    nx = max(0.0, min(1.0, float(nx)))
+    ny = max(0.0, min(1.0, float(ny)))
+    if state.write_smoothed_pt is None:
+        sx, sy = nx, ny
+    else:
+        sx = state.write_smoothed_pt[0] * 0.45 + nx * 0.55
+        sy = state.write_smoothed_pt[1] * 0.45 + ny * 0.55
+    state.write_smoothed_pt = (sx, sy)
+
+    if state.write_active_stroke is None:
+        _, color_bgr = WRITE_COLORS[state.write_color_idx]
+        state.write_active_stroke = {
+            'points': [(sx, sy)],
+            'color': color_bgr,
+            'size': state.write_size,
+            'weight': state.write_weight,
+            'type': state.write_type,
+        }
+        return
+
+    pts = state.write_active_stroke['points']
+    last_x, last_y = pts[-1]
+    if math.hypot((sx - last_x) * state.w, (sy - last_y) * state.h) < 2.5:
+        return
+
+    pts.append((sx, sy))
+    if len(pts) >= MAX_WRITE_POINTS_PER_STROKE:
+        tail = pts[-1]
+        finish_active_write_stroke(state)
+        state.write_smoothed_pt = tail
+        _, color_bgr = WRITE_COLORS[state.write_color_idx]
+        state.write_active_stroke = {
+            'points': [tail],
+            'color': color_bgr,
+            'size': state.write_size,
+            'weight': state.write_weight,
+            'type': state.write_type,
+        }
+
+def _dist_sq_point_to_segment(px, py, ax, ay, bx, by):
+    """Return squared Euclidean distance from point (px, py) to segment (a, b)."""
+    abx = bx - ax
+    aby = by - ay
+    ab_len_sq = abx * abx + aby * aby
+    if ab_len_sq <= 1e-6:
+        return (px - ax) ** 2 + (py - ay) ** 2
+    t = max(0.0, min(1.0, ((px - ax) * abx + (py - ay) * aby) / ab_len_sq))
+    proj_x = ax + t * abx
+    proj_y = ay + t * aby
+    return (px - proj_x) ** 2 + (py - proj_y) ** 2
+
+def erase_strokes_at(state, cx, cy, radius_px):
+    """Remove stroke segments intersecting the circular eraser and split cleanly."""
+    finish_active_write_stroke(state)
+    if not state.write_strokes:
+        return False
+
+    r_sq = float(radius_px * radius_px)
+    w, h = max(1, state.w), max(1, state.h)
+    new_strokes = []
+    erased_any = False
+
+    for stroke in state.write_strokes:
+        pts = stroke['points']
+        if len(pts) == 1:
+            px, py = pts[0][0] * w, pts[0][1] * h
+            if (px - cx) ** 2 + (py - cy) ** 2 > r_sq:
+                new_strokes.append(stroke)
+            else:
+                erased_any = True
+            continue
+
+        current_run = []
+        for i in range(len(pts) - 1):
+            p1, p2 = pts[i], pts[i + 1]
+            d_sq = _dist_sq_point_to_segment(
+                cx, cy, p1[0] * w, p1[1] * h, p2[0] * w, p2[1] * h
+            )
+            if d_sq > r_sq:
+                if not current_run:
+                    current_run.append(p1)
+                current_run.append(p2)
+            else:
+                erased_any = True
+                if len(current_run) >= 2:
+                    split_stroke = dict(stroke)
+                    split_stroke['points'] = current_run
+                    new_strokes.append(split_stroke)
+                current_run = []
+
+        if len(current_run) >= 2:
+            split_stroke = dict(stroke)
+            split_stroke['points'] = current_run
+            new_strokes.append(split_stroke)
+
+    if erased_any:
+        state.write_strokes = new_strokes
+        _trim_write_history(state)
+    return erased_any
+
+def write_eraser_radius_px(state):
+    """Return circular eraser radius in pixels scaled cleanly for the active resolution."""
+    base_r = WRITE_ERASER_RADII.get(state.write_eraser_size, 34)
+    return max(10, int(round(base_r * max(1.0, state.w / 640.0))))
+
+def write_hud_button_bounds(state):
+    """Return ordered list of (btn_name, (x1, y1, x2, y2)) for the Write HUD Bar."""
+    widths = [
+        ('write_tool', 86),
+        ('write_color', 82),
+        ('write_size', 64),
+        ('write_weight', 88),
+        ('write_type', 116),
+        ('write_eraser_size', 76),
+        ('write_clear', 54),
+    ]
+    gap = 4
+    total_w = sum(w for _, w in widths) + gap * (len(widths) - 1)
+    x = max(8, (state.w - total_w) // 2)
+    y1 = max(54, state.h - 100)
+    y2 = y1 + 30
+    buttons = []
+    for name, bw in widths:
+        buttons.append((name, (x, y1, x + bw, y2)))
+        x += bw + gap
+    return buttons
+
+def handle_write_hud_action(state, btn_name):
+    """Execute a Write HUD Bar button action cleanly across mouse and touch dwell."""
+    if btn_name == 'write_tool':
+        finish_active_write_stroke(state)
+        state.write_tool = "erase" if state.write_tool == "pen" else "pen"
+        state.set_notification(f"Write Tool: {state.write_tool.upper()}")
+    elif btn_name == 'write_color':
+        state.write_color_idx = (state.write_color_idx + 1) % len(WRITE_COLORS)
+        cname, _ = WRITE_COLORS[state.write_color_idx]
+        state.set_notification(f"Pen Color: {cname}")
+    elif btn_name == 'write_size':
+        idx = WRITE_SIZES.index(state.write_size)
+        state.write_size = WRITE_SIZES[(idx + 1) % len(WRITE_SIZES)]
+        state.set_notification(f"Pen Size: {state.write_size}")
+    elif btn_name == 'write_weight':
+        idx = WRITE_WEIGHTS.index(state.write_weight)
+        state.write_weight = WRITE_WEIGHTS[(idx + 1) % len(WRITE_WEIGHTS)]
+        state.set_notification(f"Pen Weight: {state.write_weight}")
+    elif btn_name == 'write_type':
+        idx = WRITE_TYPES.index(state.write_type)
+        state.write_type = WRITE_TYPES[(idx + 1) % len(WRITE_TYPES)]
+        state.set_notification(f"Stroke Type: {state.write_type.upper()}")
+    elif btn_name == 'write_eraser_size':
+        idx = WRITE_ERASER_SIZES.index(state.write_eraser_size)
+        state.write_eraser_size = WRITE_ERASER_SIZES[(idx + 1) % len(WRITE_ERASER_SIZES)]
+        state.set_notification(f"Eraser Size: {state.write_eraser_size}")
+    elif btn_name == 'write_clear':
+        state.write_strokes.clear()
+        state.write_active_stroke = None
+        state.write_smoothed_pt = None
+        state.set_notification("Canvas Cleared")
+    else:
+        return False
+    play_ui_click()
+    return True
+
+def _chaikin_smooth(pts, passes=1):
+    """Apply Chaikin corner-cutting for smooth continuous ribbons."""
+    cur = pts
+    for _ in range(passes):
+        if len(cur) < 3:
+            break
+        nxt = [cur[0]]
+        for i in range(len(cur) - 1):
+            ax, ay = cur[i]
+            bx, by = cur[i + 1]
+            nxt.append((0.75 * ax + 0.25 * bx, 0.75 * ay + 0.25 * by))
+            nxt.append((0.25 * ax + 0.75 * bx, 0.25 * ay + 0.75 * by))
+        nxt.append(cur[-1])
+        cur = nxt
+    return cur
+
+def _draw_arc_length_dashes(img, pts, color, thickness, dash_len, gap_len):
+    """Draw uniform arc-length spaced dashes along a polyline."""
+    period = dash_len + gap_len
+    acc = 0.0
+    for i in range(len(pts) - 1):
+        ax, ay = pts[i]
+        bx, by = pts[i + 1]
+        seg_len = math.hypot(bx - ax, by - ay)
+        if seg_len < 1e-4:
+            continue
+        pos = 0.0
+        while pos < seg_len:
+            phase = acc % period
+            if phase < dash_len:
+                take = min(seg_len - pos, dash_len - phase)
+                t0 = pos / seg_len
+                t1 = (pos + take) / seg_len
+                p0 = (int(round(ax + (bx - ax) * t0)), int(round(ay + (by - ay) * t0)))
+                p1 = (int(round(ax + (bx - ax) * t1)), int(round(ay + (by - ay) * t1)))
+                cv2.line(img, p0, p1, color, thickness, cv2.LINE_AA)
+            else:
+                take = min(seg_len - pos, max(1e-3, period - phase))
+            take = max(1e-3, take)
+            pos += take
+            acc += take
+
+def render_write_strokes(img, state):
+    """Composite persisted and active air-pen strokes onto img using tight ROI blending."""
+    strokes = list(state.write_strokes)
+    if state.write_active_stroke is not None and len(state.write_active_stroke['points']) >= 2:
+        strokes.append(state.write_active_stroke)
+    if not strokes:
+        return
+
+    h, w = img.shape[:2]
+    scale_res = max(1.0, w / 640.0)
+
+    for stroke in strokes:
+        pts_norm = stroke['points']
+        if len(pts_norm) < 2:
+            continue
+
+        base_r = WRITE_SIZE_RADII.get(stroke.get('size', 'M'), 4)
+        thickness = max(2, int(round(base_r * 2 * scale_res)))
+        w_params = WRITE_WEIGHT_PARAMS.get(stroke.get('weight', 'MED'), WRITE_WEIGHT_PARAMS['MED'])
+        alpha = w_params['alpha']
+        core_scale = w_params['core']
+        color = stroke.get('color', (255, 225, 60))
+        stype = stroke.get('type', 'solid')
+
+        pts_px = [(p[0] * w, p[1] * h) for p in pts_norm]
+        xs = [p[0] for p in pts_px]
+        ys = [p[1] for p in pts_px]
+        pad = thickness * 2 + 12
+        x0 = max(0, int(math.floor(min(xs))) - pad)
+        y0 = max(0, int(math.floor(min(ys))) - pad)
+        x1 = min(w, int(math.ceil(max(xs))) + pad)
+        y1 = min(h, int(math.ceil(max(ys))) + pad)
+        if x1 <= x0 or y1 <= y0:
+            continue
+
+        local_pts = [(px - x0, py - y0) for px, py in pts_px]
+        roi_orig = img[y0:y1, x0:x1]
+        roi_draw = roi_orig.copy()
+        core_color = (
+            min(255, int(color[0] + (255 - color[0]) * core_scale * 0.7)),
+            min(255, int(color[1] + (255 - color[1]) * core_scale * 0.7)),
+            min(255, int(color[2] + (255 - color[2]) * core_scale * 0.7)),
+        )
+
+        if stype == 'solid':
+            arr = np.array([(int(round(px)), int(round(py))) for px, py in local_pts], dtype=np.int32)
+            cv2.polylines(roi_draw, [arr], False, color, thickness, cv2.LINE_AA)
+            if core_scale > 0.55 and thickness >= 4:
+                cv2.polylines(roi_draw, [arr], False, core_color, max(1, thickness // 3), cv2.LINE_AA)
+
+        elif stype == 'continuous':
+            smooth_pts = _chaikin_smooth(local_pts, passes=1)
+            n_seg = max(1, len(smooth_pts) - 1)
+            for i in range(n_seg):
+                t = (i + 0.5) / n_seg
+                taper = 0.65 + 0.35 * math.sin(math.pi * t)
+                seg_w = max(2, int(round(thickness * taper)))
+                p0 = (int(round(smooth_pts[i][0])), int(round(smooth_pts[i][1])))
+                p1 = (int(round(smooth_pts[i + 1][0])), int(round(smooth_pts[i + 1][1])))
+                cv2.line(roi_draw, p0, p1, color, seg_w, cv2.LINE_AA)
+                if core_scale > 0.5 and seg_w >= 4:
+                    cv2.line(roi_draw, p0, p1, core_color, max(1, seg_w // 2), cv2.LINE_AA)
+
+        elif stype == 'grooved':
+            arr = np.array([(int(round(px)), int(round(py))) for px, py in local_pts], dtype=np.int32)
+            trench_w = thickness + max(6, thickness)
+            bevel_w = thickness + 2
+            channel_w = max(2, int(round(thickness * (0.35 + 0.25 * core_scale))))
+            bevel_col = (int(color[0] * 0.45), int(color[1] * 0.45), int(color[2] * 0.45))
+            cv2.polylines(roi_draw, [arr], False, (10, 12, 16), trench_w, cv2.LINE_AA)
+            cv2.polylines(roi_draw, [arr], False, bevel_col, bevel_w, cv2.LINE_AA)
+            cv2.polylines(roi_draw, [arr], False, core_color, channel_w, cv2.LINE_AA)
+
+        elif stype == 'dash':
+            dash_len = max(8.0, thickness * 3.0)
+            gap_len = max(6.0, thickness * 2.2)
+            _draw_arc_length_dashes(roi_draw, local_pts, color, thickness, dash_len, gap_len)
+            if core_scale > 0.55 and thickness >= 4:
+                _draw_arc_length_dashes(roi_draw, local_pts, core_color, max(1, thickness // 3), dash_len, gap_len)
+
+        cv2.addWeighted(roi_draw, alpha, roi_orig, 1.0 - alpha, 0.0, dst=img[y0:y1, x0:x1])
+
+def update_write_mode_interaction(state, hands, blocked_boxes):
+    """Process Air Pen drawing and Eraser gestures while Write Mode is active."""
+    state.write_cursor = None
+    if not state.write_mode or not hands:
+        finish_active_write_stroke(state)
+        return
+
+    hand = hands[0]
+    fx = int(hand[8].x * state.w)
+    fy = int(hand[8].y * state.h)
+    over_hud = any(x1 <= fx <= x2 and y1 <= fy <= y2 for (x1, y1, x2, y2) in blocked_boxes)
+
+    if state.write_tool == "erase":
+        finish_active_write_stroke(state)
+        r_px = write_eraser_radius_px(state)
+        if over_hud:
+            return
+        if is_open_palm(hand):
+            px, py = int(hand[9].x * state.w), int(hand[9].y * state.h)
+            state.write_cursor = {'mode': 'erase_preview', 'pos': (px, py), 'radius': r_px}
+            return
+        ratio = pinch_ratio(hand, state.w, state.h)
+        is_fist = detect_fist_gesture(hand)
+        is_pinch = ratio is not None and ratio < 0.30
+        if is_fist:
+            cx, cy = int(hand[9].x * state.w), int(hand[9].y * state.h)
+        else:
+            cx, cy = fx, fy
+        if detect_air_pen_gesture(hand) or is_pinch or is_fist:
+            erase_strokes_at(state, cx, cy, r_px)
+            state.write_cursor = {'mode': 'erase_active', 'pos': (cx, cy), 'radius': r_px}
+        else:
+            state.write_cursor = {'mode': 'erase_preview', 'pos': (cx, cy), 'radius': r_px}
+        return
+
+    # Pen tool active
+    if over_hud:
+        finish_active_write_stroke(state)
+        return
+
+    if detect_fist_gesture(hand):
+        # Optional fist quick-erase while inside write_mode
+        r_px = write_eraser_radius_px(state)
+        cx, cy = int(hand[9].x * state.w), int(hand[9].y * state.h)
+        erase_strokes_at(state, cx, cy, r_px)
+        state.write_cursor = {'mode': 'erase_active', 'pos': (cx, cy), 'radius': r_px}
+    elif detect_air_pen_gesture(hand):
+        append_write_point(state, hand[8].x, hand[8].y)
+        sx, sy = state.write_smoothed_pt
+        state.write_cursor = {
+            'mode': 'pen',
+            'pos': (int(round(sx * state.w)), int(round(sy * state.h))),
+            'radius': max(4, int(round(WRITE_SIZE_RADII[state.write_size] * max(1.0, state.w / 640.0)))),
+        }
+    else:
+        finish_active_write_stroke(state)
+
+def draw_write_hud_bar(img, state):
+    """Render the dedicated Write Mode HUD Bar and active pen/eraser reticle."""
+    if state.write_cursor is not None:
+        c_mode = state.write_cursor['mode']
+        cx, cy = state.write_cursor['pos']
+        cr = state.write_cursor['radius']
+        if c_mode == 'pen':
+            _, pen_col = WRITE_COLORS[state.write_color_idx]
+            cv2.circle(img, (cx, cy), cr + 3, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.circle(img, (cx, cy), max(2, cr), pen_col, -1, cv2.LINE_AA)
+        else:
+            ring_col = (80, 120, 255) if c_mode == 'erase_active' else (220, 235, 255)
+            ring_thick = 2 if c_mode == 'erase_active' else 1
+            cv2.circle(img, (cx, cy), cr, ring_col, ring_thick, cv2.LINE_AA)
+            cv2.circle(img, (cx, cy), 3, ring_col, -1, cv2.LINE_AA)
+            cv2.putText(img, f"ERASE {state.write_eraser_size}", (cx - 28, max(16, cy - cr - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.36, ring_col, 1, cv2.LINE_AA)
+
+    if not state.write_mode:
+        return
+
+    color_name, color_bgr = WRITE_COLORS[state.write_color_idx]
+    labels = {
+        'write_tool': f"TOOL: {'ERASE' if state.write_tool == 'erase' else 'PEN'}",
+        'write_color': f"  {color_name}",
+        'write_size': f"SIZE: {state.write_size}",
+        'write_weight': f"WT: {state.write_weight}",
+        'write_type': f"TYPE: {state.write_type.upper()}",
+        'write_eraser_size': f"ERASER: {state.write_eraser_size}",
+        'write_clear': "CLEAR",
+    }
+
+    for btn_name, (x1, y1, x2, y2) in write_hud_button_bounds(state):
+        if btn_name == 'write_tool':
+            bg = (85, 45, 55) if state.write_tool == 'erase' else (35, 75, 90)
+            border = (120, 150, 255) if state.write_tool == 'erase' else (120, 230, 255)
+        elif btn_name == 'write_clear':
+            bg = (55, 30, 35)
+            border = (120, 100, 190)
+        else:
+            bg = (30, 32, 42)
+            border = (120, 125, 150)
+
+        draw_semi_transparent_rect(img, (x1, y1), (x2, y2), bg, 0.85)
+        cv2.rectangle(img, (x1, y1), (x2, y2), border, 1, cv2.LINE_AA)
+
+        dwell = state.touch_dwell.get(btn_name, 0)
+        if dwell > 0:
+            req = 20.0 if btn_name == 'write_clear' else 14.0
+            frac = min(1.0, dwell / req)
+            bar_x2 = x1 + max(2, int((x2 - x1) * frac))
+            cv2.line(img, (x1 + 1, y2 - 2), (bar_x2 - 1, y2 - 2), (120, 240, 255), 2)
+
+        if btn_name == 'write_color':
+            cv2.circle(img, (x1 + 12, (y1 + y2) // 2), 5, color_bgr, -1, cv2.LINE_AA)
+            cv2.circle(img, (x1 + 12, (y1 + y2) // 2), 5, (235, 235, 240), 1, cv2.LINE_AA)
+
+        cv2.putText(img, labels[btn_name], (x1 + 6, y1 + 19),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.33, (235, 240, 250), 1, cv2.LINE_AA)
 
 def detect_peace_sign(landmarks):
     """Return True for an extended index/middle V with ring and pinky curled."""
@@ -687,6 +1467,14 @@ def mouse_callback(event, x, y, flags, param):
         if vanish_x1 <= x <= vanish_x2 and vanish_y1 <= y <= vanish_y2:
             select_effect(state, 10)
             play_ui_click()
+            return
+
+        if state.write_mode:
+            for b_name, (bx1, by1, bx2, by2) in write_hud_button_bounds(state):
+                if bx1 <= x <= bx2 and by1 <= y <= by2:
+                    handle_write_hud_action(state, b_name)
+                    return
+
         # Camera / Photo Button: [w - 110, 15] to [w - 65, 45]
         elif state.w - 110 <= x <= state.w - 65 and 15 <= y <= 45:
             state.trigger_capture = True
@@ -753,11 +1541,20 @@ def main():
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
     # Let camera adjust and grab initial frame dimensions
+    image = None
     for _ in range(5):
-        success, image = cap.read()
-    
+        success, frm = cap.read()
+        if success and frm is not None and frm.size > 0:
+            image = frm
+    if image is None:
+        print("Error: Unable to capture initial frame from camera.")
+        cap.release()
+        return
+
     h, w, _ = image.shape
     state = AppState(w, h)
+    state.requested_resolution = (640, 360)
+    state.actual_resolution = (w, h)
     state.set_background_frame(cv2.flip(image, 1))
 
     # Create folder for saving captures if it doesn't exist
@@ -782,9 +1579,10 @@ def main():
         print("Starting camera... Controls:")
         print("  0-9   : Select visual effects 0 through 9")
         print("  X     : Select Effect 10 (Peace Sign Vanish)")
-        print("  R     : Toggle resolution (720p / 360p)")
+        print("  R / Shift+R : Cycle Camera Quality Preset (Performance / HD / High Quality / 4K)")
         print("  B     : Capture clean background (step out of frame for 3 seconds)")
         print("  G     : Toggle Glow Mode (Optimized / Standard / Off)")
+        print("  T / Shift+G : Toggle Camera Brightness (Natural / Dim)")
         print("  Peace : Hold a Peace Sign for 8 frames to toggle Anime Vanish")
         print("  H     : Toggle Hologram Quality (Fast / Studio)")
         print("  D     : Toggle Diagnostic HUD")
@@ -792,6 +1590,7 @@ def main():
         print("  C     : Capture Image screenshot")
         print("  V     : Toggle Video Recording")
         print("  O     : Toggle hand outline/skeleton lines")
+        print("  E     : Toggle Air Pen / Eraser Write Mode")
         print("  M     : Toggle 3D Hologram (100% Keyboard-Free: pinch to grab, move & place anywhere, 360° tilt & rotate, pull/pinch zoom)")
         print("  N     : Next 3D object (Shift+N: previous) - 16 sci-fi models available!")
         print("  P     : Toggle pinch-to-zoom (digital camera zoom)")
@@ -804,6 +1603,7 @@ def main():
         fps_frame_count = 0
         current_fps = 0.0
         previous_frame_time = time.perf_counter()
+        last_timestamp_ms = 0
         
         while cap.isOpened():
             success, image = cap.read()
@@ -825,6 +1625,7 @@ def main():
                         state.bg_frame, (frame_w, frame_h), interpolation=cv2.INTER_LINEAR
                     )
                 state.init_ripple_maps(frame_w, frame_h)
+                state.actual_resolution = (frame_w, frame_h)
                 if resized_background is not None:
                     state.set_background_frame(resized_background)
                 canvas = np.zeros((frame_h, frame_w, 3), dtype=np.uint8)
@@ -842,14 +1643,19 @@ def main():
                     play_rec_stop()
 
             update_background_capture(state, image)
-            
-            canvas.fill(0)
-            background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
-            
-            image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+            # Decouple MediaPipe tracking resolution (max 640px wide) before optional polish filters
+            image_rgb, track_w, track_h = prepare_tracking_rgb(image, max_width=640)
+            state.tracking_resolution = (track_w, track_h)
             mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
+
+            image = apply_camera_quality_filter(image, state.cam_quality)
+            canvas.fill(0)
+            background = apply_camera_tone(image, state.cam_tone)
             
-            timestamp_ms = int(time.time() * 1000)
+            now_ms = int(time.time() * 1000)
+            timestamp_ms = max(last_timestamp_ms + 1, now_ms)
+            last_timestamp_ms = timestamp_ms
             inference_start = time.perf_counter()
             results = landmarker.detect_for_video(mp_image, timestamp_ms)
             inference_time = (time.perf_counter() - inference_start) * 1000
@@ -896,7 +1702,7 @@ def main():
                     state, results.hand_landmarks or [], delta_seconds
                 )
                 image = apply_vanish_effect(image, state)
-                background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
+                background = apply_camera_tone(image, state.cam_tone)
                 
             effect_render_start = time.perf_counter()
             
@@ -1040,7 +1846,7 @@ def main():
                             curr_map_y[y_min:y_max, x_min:x_max] += dy.astype(np.float32)
                             
                 image = cv2.remap(image, curr_map_x, curr_map_y, cv2.INTER_LINEAR)
-                background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
+                background = apply_camera_tone(image, state.cam_tone)
 
             # --- EFFECT 6: Thermal Vision ---
             elif state.active_effect == 6 and results.hand_landmarks:
@@ -1064,7 +1870,7 @@ def main():
                 
                 mask_f_expanded = mask_f[:, :, np.newaxis]
                 image = (bg_cool * (1.0 - mask_f_expanded) + thermal * mask_f_expanded).astype(np.uint8)
-                background = cv2.convertScaleAbs(image, alpha=0.3, beta=0)
+                background = apply_camera_tone(image, state.cam_tone)
 
             # --- EFFECT 7: Particle Orbit ---
             elif state.active_effect == 7 and results.hand_landmarks:
@@ -1240,102 +2046,53 @@ def main():
             # KEYBOARD-FREE 3D HOLOGRAM INTERACTION ENGINE (IRON-MAN GESTURES)
             # =========================================================================
             if state.enable_cube and results.hand_landmarks:
-                hx, hy = state.cube['pos']
-                h_size = state.cube.get('size', 80)
-                hit_radius = max(90, int(h_size * 1.35))
-                
-                active_hand = None
-                active_hand_idx = None
-                is_pinching = False
-                pinch_midpoint = None
-                
-                # Check for grab / hover proximity across all detected hands
-                state.hover_near_holo = False
-                for h_idx, hand in enumerate(results.hand_landmarks):
-                    tx = int(hand[4].x * state.w)
-                    ty = int(hand[4].y * state.h)
-                    ix = int(hand[8].x * state.w)
-                    iy = int(hand[8].y * state.h)
-                    
-                    p_mid = ((tx + ix) // 2, (ty + iy) // 2)
-                    d_pinch = math.hypot(tx - ix, ty - iy)
-                    d_holo = math.hypot(p_mid[0] - hx, p_mid[1] - hy)
-                    
-                    if d_holo < hit_radius:
-                        state.hover_near_holo = True
-                    
-                    # Grabbing condition: pinch posture + (near hologram OR already holding it)
-                    if d_pinch < 44 or (pinch_distance(hand) is not None and pinch_distance(hand) < 0.065):
-                        if d_holo < hit_radius or (state.grabbed and state.grab_hand_idx == h_idx):
-                            active_hand = hand
-                            active_hand_idx = h_idx
-                            is_pinching = True
-                            pinch_midpoint = p_mid
-                            break
-                            
+                is_pinching, active_hand, active_hand_idx, pinch_midpoint = update_pinch_grab_state(
+                    state, results.hand_landmarks
+                )
+
                 # --- STATE: GRABBED (PICK UP, MOVE, PLACE ANYWHERE, ROTATE & TILT 360°, ZOOM) ---
-                if is_pinching and active_hand is not None:
+                if is_pinching:
                     state.grabbed = True
                     state.grab_hand_idx = active_hand_idx
                     state.cube['is_placed'] = True
-                    gx, gy = pinch_midpoint
-                    
-                    # 1. Natural Pick-and-Place: Hologram moves with hand
-                    if state.prev_grab_pos is not None:
-                        dx = gx - state.prev_grab_pos[0]
-                        dy = gy - state.prev_grab_pos[1]
-                        
-                        # Store velocity for realistic inertia on release
-                        state.cube['vel']['x'] = dx * 0.75
-                        state.cube['vel']['y'] = dy * 0.75
-                        state.cube['vel']['rot_y'] = dx * 0.90
-                        state.cube['vel']['rot_x'] = dy * 0.70
-                        
-                        # 2. Continuous 360° Drag Rotation (Unbounded pitch & yaw)
-                        state.cube['rot_y'] = state.cube.get('rot_y', 0.0) + dx * 0.70
-                        state.cube['rot_x'] = state.cube.get('rot_x', 0.0) + dy * 0.55
-                    
-                    state.cube['pos'] = (gx, gy)
-                    state.prev_grab_pos = (gx, gy)
-                    
-                    # 3. 3D Hand Pose Orientation (Tilt / Twist wrist to rotate hologram in real 3D)
-                    cur_pitch, cur_yaw, cur_roll = estimate_hand_orientation(active_hand, state.w, state.h)
-                    if state.prev_hand_pose is not None:
-                        dp = cur_pitch - state.prev_hand_pose[0]
-                        dy_p = cur_yaw - state.prev_hand_pose[1]
-                        dr = cur_roll - state.prev_hand_pose[2]
-                        if abs(dp) < 35:
-                            state.cube['rot_x'] = state.cube.get('rot_x', 0.0) + dp * 0.35
-                        if abs(dy_p) < 35:
-                            state.cube['rot_y'] = state.cube.get('rot_y', 0.0) + dy_p * 0.35
-                        if abs(dr) < 35:
-                            state.cube['rot_z'] = state.cube.get('rot_z', 0.0) + dr * 0.45
-                    state.prev_hand_pose = (cur_pitch, cur_yaw, cur_roll)
-                    
-                    # 4. Single-Hand "Pull to Zoom" Depth Gesture
-                    hx1, hy1 = active_hand[0].x * state.w, active_hand[0].y * state.h
-                    hx2, hy2 = active_hand[12].x * state.w, active_hand[12].y * state.h
-                    hand_span = max(1.0, math.hypot(hx2 - hx1, hy2 - hy1))
-                    if state.holo_grab_span is None:
-                        state.holo_grab_span = hand_span
-                    else:
-                        span_ratio = hand_span / state.holo_grab_span
-                        span_ratio = max(0.96, min(1.04, span_ratio))
-                        state.cube['scale'] = max(0.3, min(4.5, state.cube.get('scale', 1.0) * span_ratio))
-                        state.holo_grab_span = state.holo_grab_span * 0.88 + hand_span * 0.12
-                        
+                    gx, gy = pinch_midpoint if pinch_midpoint is not None else state.cube['pos']
+
+                    if active_hand is not None:
+                        # 1. Natural Pick-and-Place: Hologram moves with hand
+                        dx = 0.0
+                        dy = 0.0
+                        if state.prev_grab_pos is not None:
+                            dx = gx - state.prev_grab_pos[0]
+                            dy = gy - state.prev_grab_pos[1]
+                            state.cube['vel']['x'] = dx * 0.75
+                            state.cube['vel']['y'] = dy * 0.75
+
+                        state.cube['pos'] = (gx, gy)
+                        state.prev_grab_pos = (gx, gy)
+
+                        # 2. Smoothed 360° Drag + 3D Wrist Orientation with Deadzone & Spike Clamp
+                        smooth_rotation_step(state, dx, dy, active_hand)
+
+                        # 3. Single-Hand "Pull to Zoom" Depth Gesture
+                        hx1, hy1 = active_hand[0].x * state.w, active_hand[0].y * state.h
+                        hx2, hy2 = active_hand[12].x * state.w, active_hand[12].y * state.h
+                        hand_span = max(1.0, math.hypot(hx2 - hx1, hy2 - hy1))
+                        if state.holo_grab_span is None:
+                            state.holo_grab_span = hand_span
+                        else:
+                            span_ratio = hand_span / state.holo_grab_span
+                            span_ratio = max(0.96, min(1.04, span_ratio))
+                            state.cube['scale'] = max(0.3, min(4.5, state.cube.get('scale', 1.0) * span_ratio))
+                            state.holo_grab_span = state.holo_grab_span * 0.88 + hand_span * 0.12
+
                     # A compact pinch cursor confirms the grab without drawing
                     # distracting traces across the user's hand or camera image.
                     cv2.circle(canvas, (gx, gy), 9, (245, 255, 255), 1, cv2.LINE_AA)
                     cv2.circle(canvas, (gx, gy), 14, (255, 210, 90), 1, cv2.LINE_AA)
-                    
+
                 # --- STATE: RELEASED (STAYS PLACED WHERE DROPPED, INERTIA COASTING) ---
                 else:
-                    state.grabbed = False
-                    state.grab_hand_idx = None
-                    state.prev_grab_pos = None
-                    state.prev_hand_pose = None
-                    state.holo_grab_span = None
+                    reset_holo_grab_tracking(state)
                     
                     # Apply smooth inertial physics to position and 360° spin
                     px, py = state.cube['pos']
@@ -1412,12 +2169,15 @@ def main():
             # Keep a placed hologram visible when hands briefly leave the camera.
             # This avoids the distracting pop-out/pop-in behaviour of the old loop.
             elif state.enable_cube:
-                state.grabbed = False
-                if state.cube.get('auto_spin', True):
+                if state.grabbed:
+                    state.pinch_release_frames += 1
+                    if state.pinch_release_frames >= state.pinch_release_debounce:
+                        reset_holo_grab_tracking(state)
+                if not state.grabbed and state.cube.get('auto_spin', True):
                     state.cube['rot_y'] = state.cube.get('rot_y', 0.0) + 0.55
                 draw_hologram_object(canvas, state.holo_model, state.cube['pos'], state.cube['size'],
                                      state.cube.get('rot_x', 0.0), state.cube.get('rot_y', 0.0),
-                                     rot_z_deg=state.cube.get('rot_z', 0.0), grabbed=False,
+                                     rot_z_deg=state.cube.get('rot_z', 0.0), grabbed=state.grabbed,
                                      quality=state.holo_quality)
 
             # --- RENDER GLOW & MERGE IMAGES ---
@@ -1437,6 +2197,29 @@ def main():
                 
             glow_time = (time.perf_counter() - glow_start) * 1000
             effect_time = (time.perf_counter() - effect_render_start) * 1000
+
+            # Build interactive touch hitboxes before Write Mode gesture check
+            bx = state.w // 2 - 210
+            by = 15
+            touch_map = {
+                'holo_toggle': (bx, by, bx + 75, by + 30),
+                'prev_model': (bx + 80, by, bx + 125, by + 30),
+                'next_model': (bx + 290, by, bx + 335, by + 30),
+                'recall': (bx + 340, by, bx + 395, by + 30),
+                'spin_toggle': (bx + 400, by, bx + 450, by + 30),
+                'photo': (state.w - 110, 15, state.w - 65, 45),
+                'record': (state.w - 55, 15, state.w - 10, 45),
+                'vanish_effect': vanish_button_bounds(state),
+                'background_capture': background_capture_button_bounds(state),
+            }
+            if state.write_mode:
+                for wb_name, wb_box in write_hud_button_bounds(state):
+                    touch_map[wb_name] = wb_box
+
+            update_write_mode_interaction(
+                state, results.hand_landmarks or [], list(touch_map.values())
+            )
+            render_write_strokes(final_image, state)
 
             # =========================================================================
             # ON-SCREEN TOUCHABLE & CLICKABLE HUD CONTROLS
@@ -1458,8 +2241,7 @@ def main():
                 cv2.circle(final_image, (state.w - 32, 30), 6, (0, 0, 150), -1, cv2.LINE_AA)
 
             # 3. Interactive Hologram Quick Bar (Top Center)
-            bx = state.w // 2 - 210
-            by = 15
+            # (bx, by already defined above for touch_map)
             # [HOLO ON/OFF] Toggle Button
             holo_bg = (40, 90, 50) if state.enable_cube else (35, 35, 42)
             holo_border = (80, 220, 100) if state.enable_cube else (110, 110, 125)
@@ -1501,23 +2283,15 @@ def main():
             if results.hand_landmarks:
                 for hand in results.hand_landmarks:
                     fx, fy = int(hand[8].x * state.w), int(hand[8].y * state.h)
-                    # Check button bounding boxes
-                    touch_map = {
-                        'holo_toggle': (bx, by, bx + 75, by + 30),
-                        'prev_model': (bx + 80, by, bx + 125, by + 30),
-                        'next_model': (bx + 290, by, bx + 335, by + 30),
-                        'recall': (bx + 340, by, bx + 395, by + 30),
-                        'spin_toggle': (bx + 400, by, bx + 450, by + 30),
-                        'photo': (state.w - 110, 15, state.w - 65, 45),
-                        'record': (state.w - 55, 15, state.w - 10, 45),
-                        'vanish_effect': vanish_button_bounds(state),
-                        'background_capture': background_capture_button_bounds(state),
-                    }
                     for b_name, (x1, y1, x2, y2) in touch_map.items():
                         if x1 <= fx <= x2 and y1 <= fy <= y2:
                             cv2.circle(final_image, (fx, fy), 8, (255, 255, 255), 2, cv2.LINE_AA)
                             state.touch_dwell[b_name] = state.touch_dwell.get(b_name, 0) + 1
-                            if state.touch_dwell[b_name] == 14:  # Trigger on dwell (~0.4s)
+                            dwell_target = 20 if b_name == 'write_clear' else 14
+                            if state.touch_dwell[b_name] == dwell_target:  # Trigger on dwell
+                                if b_name.startswith('write_'):
+                                    handle_write_hud_action(state, b_name)
+                                    continue
                                 if b_name == 'holo_toggle':
                                     state.enable_cube = not state.enable_cube
                                     state.set_notification(f"3D Hologram {'Enabled' if state.enable_cube else 'Disabled'}")
@@ -1546,10 +2320,12 @@ def main():
                         else:
                             state.touch_dwell[b_name] = max(0, state.touch_dwell.get(b_name, 0) - 1)
 
+            draw_write_hud_bar(final_image, state)
+
             # --- DIAGNOSTIC HUD OVERLAY ---
             if state.show_hud:
-                draw_semi_transparent_rect(final_image, (10, 10), (320, 160), (18, 18, 22), 0.75)
-                cv2.rectangle(final_image, (10, 10), (320, 160), (80, 80, 95), 1, cv2.LINE_AA)
+                draw_semi_transparent_rect(final_image, (10, 10), (330, 200), (18, 18, 22), 0.75)
+                cv2.rectangle(final_image, (10, 10), (330, 200), (80, 80, 95), 1, cv2.LINE_AA)
                 
                 effect_name = EFFECT_NAMES.get(state.active_effect, "None")
                 cv2.putText(final_image, f"Effect: {state.active_effect} - {effect_name}", (20, 32),
@@ -1563,12 +2339,18 @@ def main():
                 cv2.putText(final_image, f"Glow: {glow_status}", (20, 108), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (170, 230, 180), 1, cv2.LINE_AA)
                 holo_quality_status = "Studio" if state.holo_quality else "Fast"
                 cv2.putText(final_image, f"Hologram: {holo_quality_status}", (20, 126), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 220, 240), 1, cv2.LINE_AA)
-                cv2.putText(final_image, f"Resolution: {state.w}x{state.h}", (20, 144), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 220, 240), 1, cv2.LINE_AA)
+                preset_label = CAM_QUALITY_PRESETS.get(state.cam_quality, {}).get("label", state.cam_quality)
+                req_w, req_h = state.requested_resolution
+                res_suffix = " (Fallback)" if (state.w, state.h) != (req_w, req_h) else ""
+                cv2.putText(final_image, f"Quality: {preset_label}{res_suffix}", (20, 144), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 220, 240), 1, cv2.LINE_AA)
+                cv2.putText(final_image, f"Resolution: {state.w}x{state.h} (Track {state.tracking_resolution[0]}x{state.tracking_resolution[1]})", (20, 162), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (180, 220, 240), 1, cv2.LINE_AA)
+                tone_color = (140, 240, 180) if state.cam_tone == "natural" else (160, 190, 255)
+                cv2.putText(final_image, f"CAM: {state.cam_tone.upper()}", (20, 182), cv2.FONT_HERSHEY_SIMPLEX, 0.45, tone_color, 1, cv2.LINE_AA)
                 
                 # Bottom info instruction text bar
                 draw_semi_transparent_rect(final_image, (0, final_image.shape[0] - 25), (final_image.shape[1], final_image.shape[0]), (10, 10, 12), 0.85)
-                cv2.putText(final_image, "Controls: [0-9] Effects [X] Effect 10 | [B] Background | [G] Glow | [M] Hologram | [Q] Exit",
-                            (12, final_image.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 200, 210), 1, cv2.LINE_AA)
+                cv2.putText(final_image, "Controls: [0-9] FX [X] FX10 | [E] Write | [R] Quality | [T/Shift+G] Tone | [G] Glow | [M] Holo | [Q] Exit",
+                            (12, final_image.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (200, 200, 210), 1, cv2.LINE_AA)
 
             vanish_x1, vanish_y1, vanish_x2, vanish_y2 = vanish_button_bounds(state)
             vanish_color = (65, 45, 115) if state.active_effect == 10 else (38, 38, 50)
@@ -1662,6 +2444,9 @@ def main():
                 state.show_hud = not state.show_hud
             elif key == ord('g'):
                 state.glow_mode = (state.glow_mode + 1) % 3
+            elif key in (ord('G'), ord('t'), ord('T')):
+                state.cam_tone = "dim" if state.cam_tone == "natural" else "natural"
+                state.set_notification(f"CAM: {state.cam_tone.upper()}")
             elif key in (ord('b'), ord('B')):
                 start_background_capture(state)
             elif key in (ord('k'), ord('K')):
@@ -1679,38 +2464,20 @@ def main():
                 state.trigger_capture = True
             elif key == ord('v'):
                 state.trigger_record = True
-            elif key == ord('r'):
-                # Toggle Resolution
-                new_w, new_h = (1280, 720) if state.w == 640 else (640, 360)
-                cap.release()
-                cap = cv2.VideoCapture(camera_index)
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, new_w)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, new_h)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                
-                for _ in range(5):
-                    ret, _ = cap.read()
-                    if not ret:
-                        break
-                        
-                state.w = new_w
-                state.h = new_h
-                state.init_ripple_maps(new_w, new_h)
-                if state.bg_frame is not None:
-                    state.set_background_frame(
-                        cv2.resize(state.bg_frame, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
-                    )
+            elif key in (ord('r'), ord('R')):
+                idx = CAM_QUALITY_ORDER.index(state.cam_quality) if state.cam_quality in CAM_QUALITY_ORDER else 0
+                step = -1 if key == ord('R') else 1
+                next_preset = CAM_QUALITY_ORDER[(idx + step) % len(CAM_QUALITY_ORDER)]
+                cap, new_w, new_h = apply_camera_quality_preset(cap, camera_index, next_preset, state, window_name)
                 canvas = np.zeros((new_h, new_w, 3), dtype=np.uint8)
-                state.ghost_buffer.clear()
-                state.particles.clear()
-                state.orbit_particles.clear()
-                state.digital_chars.clear()
-                state.goku_particles.clear()
-                
-                cv2.setMouseCallback(window_name, mouse_callback, state)
             elif key == ord('o'):
                 state.hide_hand_lines = not state.hide_hand_lines
                 state.set_notification(f"Hand overlay {'Clean camera' if state.hide_hand_lines else 'Debug skeleton'}")
+            elif key in (ord('e'), ord('E')):
+                finish_active_write_stroke(state)
+                state.write_mode = not state.write_mode
+                state.write_cursor = None
+                state.set_notification(f"Write Mode {'Enabled' if state.write_mode else 'Disabled'}")
             elif key == ord('m'):
                 state.enable_cube = not state.enable_cube
                 label = hologram3d.MODEL_LABELS.get(state.holo_model, state.holo_model) if hologram3d else state.holo_model
