@@ -35,6 +35,20 @@
   - Updated `README.md`, `FEATURES.md`, `DEVELOPMENT.md`, `CODE_STRUCTURE.md`, `PROJECT_SUMMARY.md`, `DOCUMENTATION_INDEX.md`, `QUICK_START.md`, `TROUBLESHOOTING.md`.
 
 
+- **Effect #10 — Peace Sign Anime Vanish & Dissolve:**
+  - Hold a ✌️ Peace Sign (8-frame debounce) to dissolve out over a clean background captured via `B` / `K` / `[ BG ]` (3-second visual/audio countdown); hold ✌️ again to fade back in while landmark tracking stays active.
+- **3D Hologram Catalog Addition (`hologram3d.py`):**
+  - Added `christmas_tree` (`Christmas Tree`, emerald BGR `(90, 255, 115)`) to `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS`, supporting both **Fast** and **Studio** rendering modes.
+  - Holiday Spark snow/tree particle overlays and New Year countdown/fireworks hooks are noted as planned/in-progress enhancements.
+- **Pinch Hysteresis, Rotation Smoothing, Camera Tone & Quality Presets (`main.py`):**
+  - Added scale-normalized pinch hysteresis (`pinch_grab_ratio=0.28`, `pinch_release_ratio=0.38`) with frame debounce (`2` grab / `3` release).
+  - Added adaptive EMA rotation smoothing, `< 0.6°/frame` deadzone, wrist spike clamping, and unbounded `rot_x` / `rot_y` angles.
+  - Added `AppState.cam_tone` (`natural` vs. `dim`, toggled via `T` / `Shift+G`, shown as `CAM: NATURAL` / `CAM: DIM`) and `AppState.cam_quality` presets (`performance`, `hd`, `high`, `4k` with safe fallback via `R` / `Shift+R`) plus max-`640px` decoupled MediaPipe tracking (`prepare_tracking_rgb`).
+- **Gesture-Driven Write Mode (`main.py`):**
+  - Added independent **`E`** toggle (`AppState.write_mode`), clickable/dwell Write HUD Bar (`TOOL`, `COLOR`, `SIZE`, `WT`, `TYPE`, `ERASER`, `CLEAR`), 4 stroke types (`solid`, `continuous`, `grooved`, `dash`), segment-level circular erasure, and capped polyline ROI rendering.
+- **Linux Setup & Run Guide:**
+  - Documented CRLF cleanup (`sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh`), native `./RUN.sh` usage (never `wine RUN.bat`), Omarchy Linux / Kubuntu packages, `opencv-python` vs. `opencv-contrib-python` overlap checks, and `winsound` vs. `sounddevice` notes.
+
 ## Buy me a coffee
 Donate some money to support my work.  <br>Thank you! :)
 <br>

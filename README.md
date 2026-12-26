@@ -97,6 +97,7 @@ Press **`H`** to switch hologram rendering between **Studio** mode (translucent 
 | 🫀 | **Cyber Heart** | 3D faceted cyberpunk anatomical heart with ventricle curves, atrium chambers, and curved aortic arch conduit. | Pulsing Crimson |
 | 🚁 | **Tactical Drone** | High-tech quadcopter with central fuselage pod, 4 carbon-fiber arms, 4 rotor discs, landing skids, and forward camera gimbal. | Emerald Green |
 | 🛰️ | **Satellite** | Space satellite with cuboid instrument bus, dual solar panel arrays with individual grid cells, and parabolic dish antenna. | Solar Deep Cyan |
+| 🎄 | **Christmas Tree** | Stepped 4-tier conical foliage boughs with diagonal lattice ribs, cylindrical trunk with ground collar, 3D faceted star topper, and spiraling ornament hubs. | Festive Emerald Green |
 
 ---
 
@@ -122,6 +123,10 @@ While the hologram and interface can be operated 100% keyboard-free, convenient 
 | **`O`** | Toggle Hand Outline | Hides/shows the hand skeleton lines for a cleaner silhouette. |
 | **`D`** | Toggle Diagnostic HUD | Toggles the overlay showing FPS, model inference latency, and blur time. |
 | **`R`** | Toggle Resolution | Switches between **360p** (fast performance) and **720p** (high quality). |
+| **`R` / `Shift+R`** | Cycle Camera Quality | Cycles **Performance (360p)**, **HD (720p)**, **High Quality (1080p)**, and **4K (2160p)** presets with safe hardware fallback. |
+| **`T` / `Shift+G`** | Toggle Camera Tone | Switches camera backdrop between **`natural`** (`CAM: NATURAL`) and **`dim`** (`CAM: DIM`). |
+| **`E`** | Toggle Write Mode | Enters/exits **Air Pen & Eraser Mode** independently of `[3D HOLO]` (`M`). |
+| **`K`** | Capture Clean Background | Alias for **`B`** — starts the 3-second clean-background countdown. |
 | **`B`** | Capture Clean Background | Starts a 3-second visual/audio countdown, then captures the current frame; step out of view before it finishes. |
 | **`G`** | Cycle Glow Mode | Cycles through **Optimized Glow**, **Standard Glow**, and **Glow Off**. |
 | **`H`** | Hologram Quality | Toggles **Studio** and **Fast** hologram rendering. |
@@ -185,3 +190,61 @@ pip install -r requirements.txt
 ```bash
 python main.py
 ```
+
+---
+
+## ✨ Recent Updates: Air Pen, Camera Presets, Precision Tracking & Holiday Updates
+
+### 1. Precision Pinch & 360° Rotation Smoothing
+- **Scale-Normalized Pinch Hysteresis:** Uses thumb-tip (`4`) to index-tip (`8`) distance divided by palm scale (`0`→`9`) with separate lock (`< 0.28`) and release (`> 0.38`) thresholds plus multi-frame debounce (`2` frames grab, `3` frames release) so micro-jitter does not drop holograms mid-drag.
+- **EMA & Deadzone Smoothing:** Combines adaptive EMA low-pass filtering on drag and 3D wrist orientation (`estimate_hand_orientation()`), single-frame wrist spike clamping, a `< 0.6°/frame` angular deadzone while grabbed, and unbounded `rot_x` / `rot_y` angles.
+
+### 2. Camera Brightness Modes & Quality Presets
+- **Camera Tone (`T` / `Shift+G`):** Switches between **`natural`** (default balanced frame with subtle recovery only when underexposed) and **`dim`** (low-key LUT darkening for high hologram contrast), shown in the Diagnostic HUD as `CAM: NATURAL` or `CAM: DIM`. Lowercase **`G`** remains dedicated to Glow Mode.
+- **Quality Presets (`R` / `Shift+R`):** Cycles `performance` (`640x360`), `hd` (`1280x720`), `high` (`1920x1080` with mild denoise/unsharp polish), and `4k` (`3840x2160` hardware request with safe fallback to actual negotiated `cap.get()`/frame resolution).
+- **Decoupled Tracking Buffer:** Feeds MediaPipe a downscaled RGB frame (max `640px` wide) during `hd`, `high`, and `4k` capture so tracking latency stays low, and displays both actual `WxH` and tracking resolution in the Diagnostic HUD (`D`).
+
+### 3. Gesture-Driven Air Pen & Eraser Mode (`E`)
+- **Keyboard Entry (`E`):** Toggles `write_mode` without affecting `3D HOLO` (`M`).
+- **Write HUD Bar (Touch Dwell & Click):**
+  - `TOOL: PEN / ERASE`, `COLOR` (Cyan, Amber, Green, Magenta, White, Crimson), `SIZE: S/M/L`, `WT: LIGHT/MED/BOLD`, `TYPE: SOLID/CONTINUOUS/GROOVED/DASH`, `ERASER: S/M/L`, and dwell-protected `CLEAR`.
+- **Gestures:** Extend index finger (`8`) with middle/ring/pinky curled to draw smoothed polylines; open palm lifts the pen or previews the eraser size ring; closed fist or `TOOL: ERASE` active gestures remove intersecting stroke segments in real time.
+
+### 4. Holiday Additions (`Christmas Tree` & Holiday Spark Plan)
+- **Shipped (`hologram3d.py`):** `christmas_tree` (**Christmas Tree**, emerald tint `(90, 255, 115)` BGR) is registered in `MODEL_ORDER`, `_BUILDERS`, `MODEL_LABELS`, and `MODEL_COLORS` and renders in both **Fast** and **Studio** modes.
+- **Planned / In-Progress:** Holiday Spark seasonal snow/tree particle overlays and New Year countdown/fireworks hooks.
+
+---
+
+## 🐧 Linux Setup & Run Guide (Omarchy Linux & Kubuntu)
+
+1. **Normalize Line Endings & Permissions (Never use `wine RUN.bat`):**
+   ```bash
+   sed -i 's/\r$//' RUN.sh && chmod +x RUN.sh
+   ```
+2. **System Prerequisites:**
+   - **Omarchy Linux (Arch-based):** Ensure Python 3.8–3.12 (e.g., via `mise`), `tk`, and `v4l-utils` are installed.
+   - **Kubuntu (Ubuntu/Debian-based):**
+     ```bash
+     sudo apt update && sudo apt install -y python3-tk libgl1 libglib2.0-0 v4l-utils
+     ```
+3. **Create a Fresh Linux Virtual Environment & Install Packages:**
+   ```bash
+   python3.12 -m venv .venv   # or python -m venv .venv if 3.8–3.12 is default
+   source .venv/bin/activate
+   pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+4. **Check OpenCV Package Overlap:**
+   - Keep only one OpenCV wheel installed inside `.venv` (`opencv-python` **or** `opencv-contrib-python`, never both):
+     ```bash
+     pip list | grep -i opencv
+     # If both appear, remove both and reinstall one:
+     # pip uninstall -y opencv-python opencv-contrib-python && pip install opencv-python
+     ```
+5. **Audio Feedback Note:**
+   - `main.py` uses Windows-only `winsound` wrapped in `try/except`, so beeps are skipped silently on Linux (separate packages like `sounddevice` are not required at runtime).
+6. **Run Natively:**
+   ```bash
+   ./RUN.sh
+   ```
